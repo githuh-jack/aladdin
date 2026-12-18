@@ -11,6 +11,7 @@ import com.aladdin.system.entity.SysResource;
 import com.aladdin.system.service.SysMenuService;
 import com.aladdin.system.service.SysResourceService;
 import com.aladdin.system.pm.controller.PmMenuProvider;
+import com.aladdin.system.edu.controller.EduMenuProvider;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
@@ -33,12 +34,14 @@ public class SysMenuController {
     private final SysResourceService sysResourceService;
     private final SysMenuService sysMenuService;
     private final PmMenuProvider pmMenuProvider;
+    private final EduMenuProvider eduMenuProvider;
 
     public SysMenuController(SysResourceService sysResourceService, SysMenuService sysMenuService,
-                             PmMenuProvider pmMenuProvider) {
+                             PmMenuProvider pmMenuProvider, EduMenuProvider eduMenuProvider) {
         this.sysResourceService = sysResourceService;
         this.sysMenuService = sysMenuService;
         this.pmMenuProvider = pmMenuProvider;
+        this.eduMenuProvider = eduMenuProvider;
     }
 
     /**
@@ -51,6 +54,10 @@ public class SysMenuController {
         Long userId = LoginService.getCurrentUserId();
         if (userId == null) {
             return R.fail(GlobalErrorCode.UNAUTHORIZED);
+        }
+        // gs/tr用户：按教学域角色返回对应菜单子集
+        if (EduMenuProvider.isEduUser(userId)) {
+            return R.ok(eduMenuProvider.getRoutes(userId));
         }
         // pm用户(pm_user id>=200000)：按角色返回/app/pm菜单子集
         if (PmMenuProvider.isPmUser(userId)) {

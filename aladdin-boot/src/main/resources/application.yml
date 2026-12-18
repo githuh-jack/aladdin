@@ -66,6 +66,9 @@ aladdin:
       - /biz/auth/reset-password
       - /biz/auth/login
       - /pm/auth/login
+      - /gs/auth/login
+      - /tr/auth/login
+      - /pay/afdian/notify
       - /sso/**
       - /verifyCode/**
       - /biz/public/**

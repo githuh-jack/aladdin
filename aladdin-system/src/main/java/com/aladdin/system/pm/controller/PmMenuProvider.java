@@ -48,7 +48,8 @@ public class PmMenuProvider {
      * 判断该登录态id是否为pm用户
      */
     public static boolean isPmUser(Long userId) {
-        return userId != null && userId >= PmAuthHelper.PM_USER_ID_OFFSET;
+        return userId != null && userId >= PmAuthHelper.PM_USER_ID_OFFSET
+                && userId < com.aladdin.system.edu.auth.EduOffsets.GS_USER_BASE;
     }
 
     /**
