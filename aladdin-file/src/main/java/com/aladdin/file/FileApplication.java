@@ -1,5 +1,6 @@
 package com.aladdin.file;
 
+import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -16,6 +17,7 @@ import com.aladdin.file.config.FileProperties;
 @SpringBootApplication(scanBasePackages = {"com.aladdin.file", "com.aladdin.common"})
 @EnableDiscoveryClient
 @EnableConfigurationProperties(FileProperties.class)
+@MapperScan("com.aladdin.file.dao")
 public class FileApplication {
 
     public static void main(String[] args) {

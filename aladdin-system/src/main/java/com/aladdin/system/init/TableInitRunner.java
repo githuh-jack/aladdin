@@ -325,6 +325,52 @@ public class TableInitRunner implements ApplicationRunner {
               KEY `idx_dept_id` (`dept_id`)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户部门关联表'
             """);
+
+        TABLE_DDL.put("sys_user_app", """
+            CREATE TABLE IF NOT EXISTS `sys_user_app` (
+              `id` bigint NOT NULL AUTO_INCREMENT,
+              `user_id` bigint NOT NULL COMMENT 'sys_user.id',
+              `app_code` varchar(50) NOT NULL COMMENT '应用编码(sys_app.app_code)',
+              `status` int DEFAULT 1 COMMENT '状态 1开通 0关闭',
+              `sys001` datetime DEFAULT NULL,
+              `sys002` datetime DEFAULT NULL,
+              `sys003` bigint DEFAULT NULL,
+              `sys004` bigint DEFAULT NULL,
+              `sys005` int DEFAULT 1,
+              `sys006` varchar(64) DEFAULT '',
+              `sys007` varchar(64) DEFAULT '',
+              PRIMARY KEY (`id`),
+              UNIQUE KEY `uk_user_app` (`user_id`, `app_code`),
+              KEY `idx_app_code` (`app_code`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户应用服务授权表'
+            """);
+
+        TABLE_DDL.put("sys_file", """
+            CREATE TABLE IF NOT EXISTS `sys_file` (
+              `id` bigint NOT NULL AUTO_INCREMENT,
+              `original_name` varchar(255) DEFAULT '' COMMENT '原始文件名',
+              `file_name` varchar(255) DEFAULT '' COMMENT '存储文件名',
+              `relative_path` varchar(500) NOT NULL COMMENT '相对路径(逻辑删除/物理清理依据)',
+              `absolute_path` varchar(1000) DEFAULT '' COMMENT '访问地址',
+              `file_size` bigint DEFAULT 0 COMMENT '文件大小(字节)',
+              `extension` varchar(32) DEFAULT '' COMMENT '扩展名',
+              `content_type` varchar(128) DEFAULT '' COMMENT 'MIME类型',
+              `storage_type` varchar(20) DEFAULT 'local' COMMENT '存储类型 local/minio',
+              `uploader_id` bigint DEFAULT NULL COMMENT '上传人ID',
+              `uploader_name` varchar(64) DEFAULT '' COMMENT '上传人',
+              `status` int DEFAULT 1 COMMENT '状态 1正常 0已逻辑删除 -1已物理清理',
+              `sys001` datetime DEFAULT NULL,
+              `sys002` datetime DEFAULT NULL,
+              `sys003` bigint DEFAULT NULL,
+              `sys004` bigint DEFAULT NULL,
+              `sys005` int DEFAULT 1,
+              `sys006` varchar(64) DEFAULT '',
+              `sys007` varchar(64) DEFAULT '',
+              PRIMARY KEY (`id`),
+              KEY `idx_relative_path` (`relative_path`(191)),
+              KEY `idx_uploader_id` (`uploader_id`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='文件元数据表(逻辑删除)'
+            """);
     }
 
     @Override

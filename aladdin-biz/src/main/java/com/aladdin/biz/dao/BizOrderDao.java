@@ -40,6 +40,18 @@ public interface BizOrderDao extends BaseDao<BizOrder> {
                                         @Param("offset") int offset,
                                         @Param("limit") int limit);
 
+    /** 我的订单总数(仅最近一个月) */
+    @Select("SELECT COUNT(*) FROM biz_order o " +
+            "WHERE o.sys005 = 1 AND o.user_id = #{userId} " +
+            "AND o.sys001 >= DATE_SUB(NOW(), INTERVAL 1 MONTH)")
+    long countMyRecentOrders(@Param("userId") Long userId);
+
+    /** 订单详情(含用户信息) */
+    @Select("SELECT o.*, u.nickname AS user_name, u.user_no AS user_no FROM biz_order o " +
+            "LEFT JOIN biz_user u ON o.user_id = u.id " +
+            "WHERE o.sys005 = 1 AND o.id = #{id}")
+    BizOrder selectByIdWithUser(@Param("id") Long id);
+
     @Select("<script>" +
             "SELECT COUNT(*) FROM biz_order o WHERE o.sys005 = 1 " +
             "<if test='userId != null'>AND o.user_id = #{userId} </if>" +

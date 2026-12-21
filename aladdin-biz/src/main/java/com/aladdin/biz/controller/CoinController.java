@@ -42,6 +42,9 @@ public class CoinController {
     @Autowired
     private BizOrderDao orderDao;
 
+    @Autowired
+    private com.aladdin.biz.service.ShopService shopService;
+
     /** 我的铜钱账户 */
     @GetMapping("/balance")
     public R<Map<String, Object>> balance() {
@@ -92,12 +95,31 @@ public class CoinController {
 
     @GetMapping("/admin/orders")
     @PreAuthorize("hasAuthority('biz:order:list') or hasRole('ROLE_admin')")
-    public R<List<BizOrder>> adminOrders(PageQuery pageQuery,
-                                         @RequestParam(required = false) Long userId,
-                                         @RequestParam(required = false) String itemType,
-                                         @RequestParam(required = false) Integer status) {
-        return R.ok(orderDao.selectListWithUser(userId, itemType, status,
-                pageQuery.getOffset(), pageQuery.getLimit()));
+    public R<PageResult<BizOrder>> adminOrders(PageQuery pageQuery,
+                                               @RequestParam(required = false) Long userId,
+                                               @RequestParam(required = false) String itemType,
+                                               @RequestParam(required = false) Integer status) {
+        List<BizOrder> list = orderDao.selectListWithUser(userId, itemType, status,
+                pageQuery.getOffset(), pageQuery.getLimit());
+        long total = orderDao.countListWithUser(userId, itemType, status);
+        return R.ok(new PageResult<>(pageQuery.getPage(), pageQuery.getLimit(), total, list));
+    }
+
+    /** 订单详情 */
+    @GetMapping("/admin/orders/{id}")
+    @PreAuthorize("hasAuthority('biz:order:list') or hasRole('ROLE_admin')")
+    public R<BizOrder> adminOrderDetail(@PathVariable Long id) {
+        BizOrder order = orderDao.selectByIdWithUser(id);
+        return order == null ? R.fail("订单不存在") : R.ok(order);
+    }
+
+    /** 订单退款：返还铜钱并回收未使用的邮票/信封 */
+    @PostMapping("/admin/orders/{id}/refund")
+    @PreAuthorize("hasAuthority('biz:order:refund') or hasRole('ROLE_admin')")
+    public R<Void> adminOrderRefund(@PathVariable Long id,
+                                    @RequestParam(required = false) String remark) {
+        shopService.refund(id, remark);
+        return R.ok();
     }
 
     /** 管理员调整用户铜钱 */

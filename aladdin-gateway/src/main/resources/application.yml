@@ -9,11 +9,11 @@ spring:
       discovery:
         server-addr: 43.142.17.3:8848
         username: nacos
-        password: nacosbw123
+        password: ${ALADDIN_NACOS_PASSWORD:}
       config:
         server-addr: 43.142.17.3:8848
         username: nacos
-        password: nacosbw123
+        password: ${ALADDIN_NACOS_PASSWORD:}
         file-extension: yml
     gateway:
       discovery:

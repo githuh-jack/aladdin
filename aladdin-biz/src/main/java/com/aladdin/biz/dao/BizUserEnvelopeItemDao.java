@@ -32,6 +32,19 @@ public interface BizUserEnvelopeItemDao extends BaseDao<BizUserEnvelopeItem> {
     @Update("UPDATE biz_user_envelope_item SET code = CONCAT('EN', LPAD(id, 12, '0')) WHERE code IS NULL")
     int fillEnvelopeCodes();
 
+    /** 统计用户某模板下未使用的实例数量 */
+    @Select("SELECT COUNT(*) FROM biz_user_envelope_item " +
+            "WHERE sys005 = 1 AND user_id = #{userId} AND envelope_id = #{envelopeId} AND status = 1")
+    int countUnused(@Param("userId") Long userId, @Param("envelopeId") Long envelopeId);
+
+    /** 退款回收：删除该用户某模板下未使用的实例(取最新购入的若干个) */
+    @Update("DELETE FROM biz_user_envelope_item WHERE id IN (" +
+            "SELECT id FROM (SELECT id FROM biz_user_envelope_item " +
+            "WHERE sys005 = 1 AND user_id = #{userId} AND envelope_id = #{envelopeId} AND status = 1 " +
+            "ORDER BY id DESC LIMIT #{quantity}) t)")
+    int deleteUnused(@Param("userId") Long userId, @Param("envelopeId") Long envelopeId,
+                     @Param("quantity") int quantity);
+
     /** 消耗一枚可用实例：置已使用并关联信件 */
     @Update("UPDATE biz_user_envelope_item SET status = 2, used_time = NOW(), letter_id = #{letterId} " +
             "WHERE sys005 = 1 AND user_id = #{userId} AND envelope_id = #{envelopeId} AND status = 1 " +

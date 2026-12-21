@@ -19,9 +19,11 @@ import com.aladdin.system.pm.entity.PmFlowLog;
 import com.aladdin.system.pm.entity.PmFlowNode;
 import com.aladdin.system.pm.entity.PmStory;
 import com.aladdin.system.pm.entity.PmUser;
+import com.aladdin.system.pm.service.PmLifecycleService;
 import com.mybatisflex.core.paginate.Page;
 import com.mybatisflex.core.query.QueryWrapper;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
@@ -47,6 +49,7 @@ import static com.aladdin.system.pm.entity.table.PmFlowNodeTableDef.PM_FLOW_NODE
  * @author cles
  * @date 2026/11/03
  */
+@PreAuthorize("@pmAuthHelper.canAccess()")
 @RestController
 @RequestMapping("/pm/flow")
 public class PmFlowController {
@@ -58,12 +61,13 @@ public class PmFlowController {
     private final PmStoryDao pmStoryDao;
     private final PmBugDao pmBugDao;
     private final PmUserDao pmUserDao;
+    private final PmLifecycleService lifecycleService;
     private final PmAuthHelper auth;
 
     public PmFlowController(PmFlowDefDao flowDefDao, PmFlowNodeDao flowNodeDao,
                             PmFlowInstanceDao flowInstanceDao, PmFlowLogDao flowLogDao,
                             PmStoryDao pmStoryDao, PmBugDao pmBugDao, PmUserDao pmUserDao,
-                            PmAuthHelper auth) {
+                            PmLifecycleService lifecycleService, PmAuthHelper auth) {
         this.flowDefDao = flowDefDao;
         this.flowNodeDao = flowNodeDao;
         this.flowInstanceDao = flowInstanceDao;
@@ -71,6 +75,7 @@ public class PmFlowController {
         this.pmStoryDao = pmStoryDao;
         this.pmBugDao = pmBugDao;
         this.pmUserDao = pmUserDao;
+        this.lifecycleService = lifecycleService;
         this.auth = auth;
     }
 
@@ -211,7 +216,8 @@ public class PmFlowController {
         inst.setSys001(LocalDateTime.now());
         inst.setSys005(1);
         flowInstanceDao.insert(inst);
-        applyBizStatus(bizType, bizId, first.getBizStatus());
+        applyBizStatus(bizType, bizId, first.getBizStatus(),
+                "发起流程：" + (first.getNodeName() == null ? first.getNodeKey() : first.getNodeName()));
         saveLog(inst.getId(), start.getNodeKey(), "start", null, first.getNodeKey(), "发起流程");
         return R.ok();
     }
@@ -403,11 +409,12 @@ public class PmFlowController {
             inst.setStatus("finished");
         }
         flowInstanceDao.update(inst);
-        applyBizStatus(inst.getBizType(), inst.getBizId(), to.getBizStatus());
+        applyBizStatus(inst.getBizType(), inst.getBizId(), to.getBizStatus(),
+                "流程流转：" + (to.getNodeName() == null ? to.getNodeKey() : to.getNodeName()));
     }
 
     /** 回写业务状态(story/bug的status字段) */
-    private void applyBizStatus(String bizType, Long bizId, String bizStatus) {
+    private void applyBizStatus(String bizType, Long bizId, String bizStatus, String remark) {
         if (bizStatus == null || bizStatus.isEmpty()) {
             return;
         }
@@ -418,6 +425,8 @@ public class PmFlowController {
                 update.setId(bizId);
                 update.setStatus(bizStatus);
                 pmStoryDao.update(update);
+                lifecycleService.log("story", bizId, "flow", auth.currentPmUserId(),
+                        null, null, remark);
             }
         } else {
             PmBug bug = pmBugDao.selectOneById(bizId);
@@ -426,6 +435,8 @@ public class PmFlowController {
                 update.setId(bizId);
                 update.setStatus(bizStatus);
                 pmBugDao.update(update);
+                lifecycleService.log("bug", bizId, "flow", auth.currentPmUserId(),
+                        null, null, remark);
             }
         }
     }

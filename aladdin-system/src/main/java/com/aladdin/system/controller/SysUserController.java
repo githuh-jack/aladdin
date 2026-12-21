@@ -10,6 +10,7 @@ import com.aladdin.common.security.service.LoginService;
 import com.aladdin.system.entity.SysRole;
 import com.aladdin.system.entity.SysUser;
 import com.aladdin.system.service.SysRoleService;
+import com.aladdin.system.service.SysUserAppService;
 import com.aladdin.system.service.SysUserService;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -30,12 +31,15 @@ public class SysUserController {
 
     private final SysUserService sysUserService;
     private final SysRoleService sysRoleService;
+    private final SysUserAppService sysUserAppService;
     private final PasswordEncoder passwordEncoder;
 
     public SysUserController(SysUserService sysUserService, SysRoleService sysRoleService,
+                             SysUserAppService sysUserAppService,
                              PasswordEncoder passwordEncoder) {
         this.sysUserService = sysUserService;
         this.sysRoleService = sysRoleService;
+        this.sysUserAppService = sysUserAppService;
         this.passwordEncoder = passwordEncoder;
     }
 
@@ -54,6 +58,7 @@ public class SysUserController {
         SysUser user = sysUserService.getUserWithDeptById(id);
         if (user != null) {
             user.setPassword(null);
+            user.setAppCodes(new ArrayList<>(sysUserAppService.getAppCodes(id)));
         }
         return R.ok(user);
     }
@@ -70,8 +75,13 @@ public class SysUserController {
         // 新用户默认需要强制修改密码
         user.setPwdForceChange(1);
         boolean saved = sysUserService.save(user);
-        if (saved && user.getDeptIds() != null && !user.getDeptIds().isEmpty()) {
-            sysUserService.saveUserDepts(user.getId(), user.getDeptIds());
+        if (saved) {
+            if (user.getDeptIds() != null && !user.getDeptIds().isEmpty()) {
+                sysUserService.saveUserDepts(user.getId(), user.getDeptIds());
+            }
+            if (user.getAppCodes() != null) {
+                sysUserService.saveUserApps(user.getId(), user.getAppCodes());
+            }
         }
         return saved ? R.ok() : R.fail();
     }
@@ -92,6 +102,10 @@ public class SysUserController {
         // 多部门关联(传空数组则清空，不传则不动)
         if (updated && user.getDeptIds() != null) {
             sysUserService.saveUserDepts(user.getId(), user.getDeptIds());
+        }
+        // 应用服务授权(传空数组表示全部关闭，不传则不动)
+        if (updated && user.getAppCodes() != null) {
+            sysUserService.saveUserApps(user.getId(), user.getAppCodes());
         }
         return updated ? R.ok() : R.fail();
     }
@@ -157,8 +171,9 @@ public class SysUserController {
     public R<Void> resetPassword(@RequestBody Map<String, Object> body) {
         Long id = Long.valueOf(body.get("id").toString());
         String password = (String) body.get("password");
+        // 安全基线：不允许使用后端默认口令，管理员必须显式设置新密码
         if (password == null || password.isEmpty()) {
-            password = "123456";
+            return R.fail(GlobalErrorCode.BAD_REQUEST.getCode(), "新密码不能为空");
         }
         return sysUserService.resetPassword(id, passwordEncoder.encode(password)) ? R.ok() : R.fail();
     }
@@ -204,5 +219,38 @@ public class SysUserController {
         Long id = Long.valueOf(body.get("id").toString());
         Integer status = Integer.valueOf(body.get("status").toString());
         return sysUserService.updateStatus(id, status) ? R.ok() : R.fail();
+    }
+
+    /**
+     * 查询用户已开通的应用服务
+     */
+    @GetMapping("/apps/{id}")
+    @PreAuthorize("hasAuthority('system:user:list')")
+    public R<List<String>> getUserApps(@PathVariable Long id) {
+        return R.ok(new ArrayList<>(sysUserAppService.getAppCodes(id)));
+    }
+
+    /**
+     * 设置用户已开通的应用服务(覆盖式，空数组表示全部关闭)
+     */
+    @PostMapping("/apps")
+    @PreAuthorize("hasAuthority('system:user:edit')")
+    @OpLog(value = "设置用户应用服务", type = "user")
+    public R<Void> saveUserApps(@RequestBody Map<String, Object> body) {
+        if (body.get("userId") == null) {
+            return R.fail(GlobalErrorCode.BAD_REQUEST.getCode(), "缺少用户ID");
+        }
+        Long userId = Long.valueOf(body.get("userId").toString());
+        List<String> appCodes = new ArrayList<>();
+        Object codes = body.get("appCodes");
+        if (codes instanceof List) {
+            for (Object code : (List<?>) codes) {
+                if (code != null && !code.toString().trim().isEmpty()) {
+                    appCodes.add(code.toString().trim());
+                }
+            }
+        }
+        sysUserAppService.replace(userId, appCodes);
+        return R.ok();
     }
 }

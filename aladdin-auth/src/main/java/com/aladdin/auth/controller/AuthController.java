@@ -81,8 +81,12 @@ public class AuthController {
         try {
             UsernamePasswordAuthenticationToken authenticationToken =
                     new UsernamePasswordAuthenticationToken(username, password);
-            // TODO 临时放行（开发调试用）：admin/000000 免密通行，上线前务必移除
-            if ("admin".equals(username) && "000000".equals(password)) {
+            // 开发环境免密登录：仅当 aladdin.security.dev-mode=true 时生效。
+            // 生产环境默认为 false，admin 必须使用正常密码走 authenticationManager 校验。
+            if (securityProperties.isDevMode()
+                    && "admin".equals(username)
+                    && "000000".equals(password)) {
+                log.warn("开发模式免密登录: admin");
                 UserDetails devUser = userDetailsService.loadUserByUsername(username);
                 if (!devUser.isEnabled()) {
                     saveLoginLog(username, null, "0", GlobalErrorCode.ACCOUNT_DISABLED.getCode(), GlobalErrorCode.ACCOUNT_DISABLED.getMsg());
@@ -105,11 +109,25 @@ public class AuthController {
             return R.fail(GlobalErrorCode.LOGIN_FAIL_ERROR);
         }
 
-        SecurityContextHolder.getContext().setAuthentication(authentication);
+        // 账号统一到sys_user后，传信纸船/项目管理账号也可匹配到统一账号；
+        // 后台管理系统仅允许已分配后台角色的用户登录
         LoginUserDetails loginUser = (LoginUserDetails) authentication.getPrincipal();
+        if (loginUser.getRoleKeys() == null || loginUser.getRoleKeys().isEmpty()) {
+            saveLoginLog(username, loginUser.getUserId(), "0", GlobalErrorCode.FORBIDDEN.getCode(), "该账号未分配后台管理角色");
+            return R.fail(GlobalErrorCode.FORBIDDEN.getCode(), "该账号未分配后台管理角色");
+        }
+
+        SecurityContextHolder.getContext().setAuthentication(authentication);
 
         Map<String, Object> claims = new HashMap<>();
         claims.put("authorities", loginUser.getAuthorities().toString());
+        Set<String> permissions = new HashSet<>();
+        loginUser.getAuthorities().forEach(a -> permissions.add(a.getAuthority()));
+        claims.put("permissions", permissions);
+        // 账号统一到sys_user：标识当前登录所属应用与系统用户ID
+        claims.put("appCode", TokenService.DEFAULT_APP_CODE);
+        claims.put("userType", "sys");
+        claims.put("sysUserId", loginUser.getUserId());
         String token = tokenService.createToken(loginUser.getUserId(), loginUser.getUsername(), claims);
 
         Map<String, Object> data = new HashMap<>();
@@ -149,7 +167,7 @@ public class AuthController {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         if (authentication != null && authentication.getPrincipal() instanceof LoginUserDetails) {
             LoginUserDetails loginUser = (LoginUserDetails) authentication.getPrincipal();
-            tokenService.removeToken(loginUser.getUserId());
+            tokenService.removeToken(TokenService.DEFAULT_APP_CODE, loginUser.getUserId());
             saveLoginLog(loginUser.getUsername(), loginUser.getUserId(), "2", GlobalErrorCode.LOGIN_SUCCESS.getCode(), "登出成功");
         }
         SecurityContextHolder.clearContext();
@@ -226,7 +244,8 @@ public class AuthController {
         HttpServletRequest request = ServletUtil.getRequest();
         if (request != null) {
             loginLog.setLoginIp(IpUtil.getIpAddr(request));
-            loginLog.setSessionId(request.getSession().getId());
+            // 无状态会话下不创建 HttpSession，登录日志用 traceId 关联请求即可
+            loginLog.setSessionId(loginLog.getTraceId());
         }
         try {
             loginLogService.save(loginLog);

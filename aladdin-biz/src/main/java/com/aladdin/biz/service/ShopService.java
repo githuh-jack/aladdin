@@ -42,8 +42,8 @@ public class ShopService {
         if (userId == null) {
             throw new BusinessException(GlobalErrorCode.UNAUTHORIZED);
         }
-        if (quantity <= 0) {
-            throw new BusinessException(GlobalErrorCode.BAD_REQUEST, "购买数量必须大于0");
+        if (quantity <= 0 || quantity > 999) {
+            throw new BusinessException(GlobalErrorCode.BAD_REQUEST, "购买数量需在1-999之间");
         }
         if (!"stamp".equals(itemType) && !"envelope".equals(itemType)) {
             throw new BusinessException(GlobalErrorCode.BAD_REQUEST, "商品类型无效");
@@ -76,7 +76,16 @@ public class ShopService {
             }
         }
 
-        int totalPrice = unitPrice * quantity;
+        // 使用 Math.multiplyExact 防止单价*数量整型溢出为负数
+        int totalPrice;
+        try {
+            totalPrice = Math.multiplyExact(unitPrice, quantity);
+        } catch (ArithmeticException e) {
+            throw new BusinessException(GlobalErrorCode.BAD_REQUEST, "购买金额超出允许范围");
+        }
+        if (totalPrice <= 0) {
+            throw new BusinessException(GlobalErrorCode.BAD_REQUEST, "商品价格配置异常");
+        }
 
         // 1. 扣减铜钱余额(原子操作，DB层面防止并发超扣)
         int affected = coinDao.adjustBalance(userId, -totalPrice);
@@ -165,5 +174,73 @@ public class ShopService {
 
         log.info("用户[{}]购买 {} x{} 成功，订单ID={}", userId, itemName, quantity, order.getId());
         return order;
+    }
+
+    /**
+     * 订单退款：返还铜钱、回收未使用实例并恢复库存
+     * 已使用的邮票/信封无法回收，需全部未使用才允许退款
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void refund(Long orderId, String remark) {
+        BizOrder order = orderDao.selectOneById(orderId);
+        if (order == null) {
+            throw new BusinessException(GlobalErrorCode.BAD_REQUEST, "订单不存在");
+        }
+        if (order.getStatus() != null && order.getStatus() == 2) {
+            throw new BusinessException(GlobalErrorCode.BAD_REQUEST, "该订单已退款");
+        }
+        int quantity = order.getQuantity() == null ? 0 : order.getQuantity();
+        if (quantity <= 0) {
+            throw new BusinessException(GlobalErrorCode.BAD_REQUEST, "订单数量异常，无法退款");
+        }
+        boolean stamp = "stamp".equals(order.getItemType());
+        if (stamp && userStampItemDao.countUnused(order.getUserId(), order.getItemId()) < quantity) {
+            throw new BusinessException(GlobalErrorCode.BAD_REQUEST, "邮票已被使用，无法退款");
+        }
+        if (!stamp && userEnvelopeItemDao.countUnused(order.getUserId(), order.getItemId()) < quantity) {
+            throw new BusinessException(GlobalErrorCode.BAD_REQUEST, "信封已被使用，无法退款");
+        }
+
+        int totalPrice = order.getTotalPrice() == null ? 0 : order.getTotalPrice();
+        if (totalPrice > 0) {
+            int affected = coinDao.adjustBalance(order.getUserId(), totalPrice);
+            if (affected == 0) {
+                throw new BusinessException(GlobalErrorCode.BAD_REQUEST, "铜钱账户不存在，无法退款");
+            }
+            BizCoinLog coinLog = new BizCoinLog();
+            coinLog.setUserId(order.getUserId());
+            coinLog.setChangeAmount(totalPrice);
+            coinLog.setBalanceAfter(coinDao.selectByUserId(order.getUserId()).getBalance());
+            coinLog.setLogType("shop_refund");
+            coinLog.setRefId(order.getId());
+            coinLog.setRemark(remark == null || remark.isBlank()
+                    ? "订单退款：" + order.getItemName() + " x " + quantity
+                    : remark);
+            coinLog.setSys001(LocalDateTime.now());
+            coinLog.setSys005(1);
+            coinLog.setSys006("biz");
+            coinLogDao.insert(coinLog);
+        }
+
+        if (stamp) {
+            userStampItemDao.deleteUnused(order.getUserId(), order.getItemId(), quantity);
+            BizStamp product = stampDao.selectOneById(order.getItemId());
+            if (product != null && product.getStock() != null && product.getStock() >= 0) {
+                product.setStock(product.getStock() + quantity);
+                stampDao.update(product);
+            }
+        } else {
+            userEnvelopeItemDao.deleteUnused(order.getUserId(), order.getItemId(), quantity);
+            BizEnvelope product = envelopeDao.selectOneById(order.getItemId());
+            if (product != null && product.getStock() != null && product.getStock() >= 0) {
+                product.setStock(product.getStock() + quantity);
+                envelopeDao.update(product);
+            }
+        }
+
+        order.setStatus(2);
+        order.setSys002(LocalDateTime.now());
+        orderDao.update(order);
+        log.info("订单[{}]退款成功，返还铜钱 {} 文", orderId, totalPrice);
     }
 }

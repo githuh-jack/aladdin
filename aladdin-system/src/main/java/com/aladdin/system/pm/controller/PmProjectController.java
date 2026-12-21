@@ -6,12 +6,15 @@ import com.aladdin.common.core.domain.R;
 import com.aladdin.common.core.exception.GlobalErrorCode;
 import com.aladdin.system.pm.dao.*;
 import com.aladdin.system.pm.entity.*;
+import com.aladdin.system.pm.service.PmLifecycleService;
 import com.mybatisflex.core.paginate.Page;
 import com.mybatisflex.core.query.QueryColumn;
 import com.mybatisflex.core.query.QueryWrapper;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
@@ -23,6 +26,7 @@ import static com.aladdin.system.pm.entity.table.PmProjectStoryTableDef.PM_PROJE
 import static com.aladdin.system.pm.entity.table.PmProjectTableDef.PM_PROJECT;
 import static com.aladdin.system.pm.entity.table.PmStoryTableDef.PM_STORY;
 import static com.aladdin.system.pm.entity.table.PmTaskTableDef.PM_TASK;
+import static com.aladdin.system.pm.entity.table.PmWorklogTableDef.PM_WORKLOG;
 import static com.aladdin.system.pm.entity.table.PmTeamTableDef.PM_TEAM;
 
 /**
@@ -31,6 +35,7 @@ import static com.aladdin.system.pm.entity.table.PmTeamTableDef.PM_TEAM;
  * @author cles
  * @date 2026/11/02
  */
+@PreAuthorize("@pmAuthHelper.canAccess()")
 @RestController
 @RequestMapping("/pm")
 public class PmProjectController {
@@ -43,12 +48,14 @@ public class PmProjectController {
     private final PmUserDao pmUserDao;
     private final PmProgramDao pmProgramDao;
     private final PmStoryDao pmStoryDao;
+    private final PmWorklogDao pmWorklogDao;
+    private final PmLifecycleService lifecycleService;
     private final PmAuthHelper auth;
 
     public PmProjectController(PmProjectDao pmProjectDao, PmProjectProductDao pmProjectProductDao,
                                PmProjectStoryDao pmProjectStoryDao, PmTeamDao pmTeamDao, PmTaskDao pmTaskDao,
                                PmUserDao pmUserDao, PmProgramDao pmProgramDao, PmStoryDao pmStoryDao,
-                               PmAuthHelper auth) {
+                               PmWorklogDao pmWorklogDao, PmLifecycleService lifecycleService, PmAuthHelper auth) {
         this.pmProjectDao = pmProjectDao;
         this.pmProjectProductDao = pmProjectProductDao;
         this.pmProjectStoryDao = pmProjectStoryDao;
@@ -57,6 +64,8 @@ public class PmProjectController {
         this.pmUserDao = pmUserDao;
         this.pmProgramDao = pmProgramDao;
         this.pmStoryDao = pmStoryDao;
+        this.pmWorklogDao = pmWorklogDao;
+        this.lifecycleService = lifecycleService;
         this.auth = auth;
     }
 
@@ -282,13 +291,17 @@ public class PmProjectController {
                 task.setProjectId(link.getProjectId());
             }
         }
-        return pmTaskDao.insert(task) > 0 ? R.ok() : R.fail();
+        return pmTaskDao.insert(task) > 0 ? logAndOk(task.getId(), "create", null, null, null, "创建任务") : R.fail();
     }
 
     @PostMapping("/task/edit")
     public R<Void> editTask(@RequestBody PmTask task) {
         auth.requireRole("manager", "dev");
-        return pmTaskDao.update(task) > 0 ? R.ok() : R.fail();
+        boolean ok = pmTaskDao.update(task) > 0;
+        if (ok) {
+            logTask(task.getId(), "edit", auth.currentPmUserId(), null, null, "编辑任务信息");
+        }
+        return ok ? R.ok() : R.fail();
     }
 
     /** 领取任务(研发/测试认领，任务指派给自己并开始) */
@@ -305,7 +318,11 @@ public class PmProjectController {
         if ("wait".equals(task.getStatus())) {
             update.setStatus("doing");
         }
-        return pmTaskDao.update(update) > 0 ? R.ok() : R.fail();
+        boolean ok = pmTaskDao.update(update) > 0;
+        if (ok) {
+            logTask(id, "claim", task.getAssignedTo(), auth.currentPmUserId(), null, "领取任务");
+        }
+        return ok ? R.ok() : R.fail();
     }
 
     /** 更新任务状态 wait/doing/done/closed(完成时记录完成时间) */
@@ -318,7 +335,94 @@ public class PmProjectController {
         if ("done".equals(status)) {
             update.setFinishedTime(LocalDateTime.now());
         }
-        return pmTaskDao.update(update) > 0 ? R.ok() : R.fail();
+        boolean ok = pmTaskDao.update(update) > 0;
+        if (ok) {
+            String action = switch (status) {
+                case "doing" -> "start";
+                case "done" -> "done";
+                case "closed" -> "close";
+                default -> "reopen";
+            };
+            String label = switch (status) {
+                case "doing" -> "开始任务";
+                case "done" -> "完成任务";
+                case "closed" -> "关闭任务";
+                default -> "重新打开任务";
+            };
+            logTask(id, action, auth.currentPmUserId(), null, null, label);
+        }
+        return ok ? R.ok() : R.fail();
+    }
+
+    /** 转交任务(当前负责人或经理/管理员可将任务转交给其他成员，必须填写转交说明) */
+    @PostMapping("/task/forward/{id}")
+    public R<Void> forwardTask(@PathVariable Long id, @RequestParam Long toUserId,
+                               @RequestParam(required = false) String remark) {
+        auth.requireRole("dev", "tester", "manager");
+        String note = remark == null ? "" : remark.trim();
+        if (note.isEmpty()) {
+            return R.fail(GlobalErrorCode.BAD_REQUEST.getCode(), "请填写转交备注");
+        }
+        PmTask task = pmTaskDao.selectOneById(id);
+        if (task == null) {
+            return R.fail(GlobalErrorCode.DATA_NOT_FOUND);
+        }
+        PmUser me = auth.currentPmUser();
+        boolean isManagerRole = me == null || "manager".equals(me.getRole()) || "admin".equals(me.getRole());
+        if (!isManagerRole && (task.getAssignedTo() == null || !task.getAssignedTo().equals(me.getId()))) {
+            return R.fail(GlobalErrorCode.FORBIDDEN.getCode(), "只能转交自己的任务");
+        }
+        if (pmUserDao.selectOneById(toUserId) == null) {
+            return R.fail(GlobalErrorCode.BAD_REQUEST.getCode(), "接收人不存在");
+        }
+        PmTask update = new PmTask();
+        update.setId(id);
+        update.setAssignedTo(toUserId);
+        if ("wait".equals(task.getStatus())) {
+            update.setStatus("doing");
+        }
+        boolean ok = pmTaskDao.update(update) > 0;
+        if (ok) {
+            logTask(id, "forward", task.getAssignedTo(), toUserId, null, note);
+        }
+        return ok ? R.ok() : R.fail();
+    }
+
+    /** 任务生命周期记录 */
+    @GetMapping("/task/logs/{id}")
+    public R<List<PmLifecycleLog>> taskLogs(@PathVariable Long id) {
+        return R.ok(lifecycleService.logs("task", id));
+    }
+
+    /** 任务工时记录列表 */
+    @GetMapping("/task/worklogs/{id}")
+    public R<List<PmWorklog>> taskWorklogs(@PathVariable Long id) {
+        List<PmWorklog> logs = pmWorklogDao.selectListByQuery(QueryWrapper.create()
+                .where(PM_WORKLOG.TASK_ID.eq(id))
+                .orderBy(PM_WORKLOG.WORK_DATE, false)
+                .orderBy(PM_WORKLOG.ID, false));
+        List<Long> userIds = logs.stream().map(PmWorklog::getUserId)
+                .filter(Objects::nonNull).distinct().collect(Collectors.toList());
+        Map<Long, PmUser> userMap = userIds.isEmpty() ? new HashMap<>()
+                : pmUserDao.selectListByIds(userIds).stream()
+                .collect(Collectors.toMap(PmUser::getId, u -> u, (a, b) -> a));
+        logs.forEach(w -> {
+            PmUser u = userMap.get(w.getUserId());
+            w.setUserName(u == null ? "" : u.getRealName());
+        });
+        return R.ok(logs);
+    }
+
+    /** 记录任务生命周期 */
+    private void logTask(Long taskId, String action, Long fromUserId, Long toUserId,
+                         BigDecimal hours, String remark) {
+        lifecycleService.log("task", taskId, action, fromUserId, toUserId, hours, remark);
+    }
+
+    private R<Void> logAndOk(Long taskId, String action, Long fromUserId, Long toUserId,
+                             BigDecimal hours, String remark) {
+        logTask(taskId, action, fromUserId, toUserId, hours, remark);
+        return R.ok();
     }
 
     @PostMapping("/task/remove/{id}")
@@ -355,10 +459,19 @@ public class PmProjectController {
         Map<Long, PmUser> userMap = managerIds.isEmpty() ? new HashMap<>()
                 : pmUserDao.selectListByIds(managerIds).stream()
                 .collect(Collectors.toMap(PmUser::getId, u -> u, (a, b) -> a));
+        List<Long> projectIds = projects.stream()
+                .map(PmProject::getId).filter(Objects::nonNull).collect(Collectors.toList());
+        Map<Long, List<Long>> productIdMap = projectIds.isEmpty() ? new HashMap<>()
+                : pmProjectProductDao.selectListByQuery(QueryWrapper.create()
+                        .where(PM_PROJECT_PRODUCT.PROJECT_ID.in(projectIds))).stream()
+                .filter(link -> link.getProjectId() != null && link.getProductId() != null)
+                .collect(Collectors.groupingBy(PmProjectProduct::getProjectId,
+                        Collectors.mapping(PmProjectProduct::getProductId, Collectors.toList())));
         projects.forEach(p -> {
             p.setProgramName(programMap.get(p.getProgramId()));
             PmUser manager = userMap.get(p.getManagerId());
             p.setManagerName(manager == null ? "" : manager.getRealName());
+            p.setProductIds(productIdMap.getOrDefault(p.getId(), new java.util.ArrayList<>()));
         });
     }
 
@@ -370,16 +483,30 @@ public class PmProjectController {
                 .map(PmTask::getAssignedTo).filter(Objects::nonNull).distinct().collect(Collectors.toList());
         List<Long> storyIds = tasks.stream()
                 .map(PmTask::getStoryId).filter(Objects::nonNull).distinct().collect(Collectors.toList());
+        List<Long> projectIds = tasks.stream()
+                .map(PmTask::getProjectId).filter(Objects::nonNull).distinct().collect(Collectors.toList());
+        List<Long> taskIds = tasks.stream()
+                .map(PmTask::getId).filter(Objects::nonNull).distinct().collect(Collectors.toList());
         Map<Long, PmUser> userMap = assigneeIds.isEmpty() ? new HashMap<>()
                 : pmUserDao.selectListByIds(assigneeIds).stream()
                 .collect(Collectors.toMap(PmUser::getId, u -> u, (a, b) -> a));
         Map<Long, String> storyMap = storyIds.isEmpty() ? new HashMap<>()
                 : pmStoryDao.selectListByIds(storyIds).stream()
                 .collect(Collectors.toMap(PmStory::getId, PmStory::getTitle, (a, b) -> a));
+        Map<Long, String> projectMap = projectIds.isEmpty() ? new HashMap<>()
+                : pmProjectDao.selectListByIds(projectIds).stream()
+                .collect(Collectors.toMap(PmProject::getId, PmProject::getName, (a, b) -> a));
+        Map<Long, BigDecimal> hoursMap = taskIds.isEmpty() ? new HashMap<>()
+                : pmWorklogDao.selectListByQuery(QueryWrapper.create()
+                        .where(PM_WORKLOG.TASK_ID.in(taskIds))).stream()
+                .filter(l -> l.getTaskId() != null && l.getHours() != null)
+                .collect(Collectors.toMap(PmWorklog::getTaskId, PmWorklog::getHours, BigDecimal::add));
         tasks.forEach(t -> {
             PmUser u = userMap.get(t.getAssignedTo());
             t.setAssignedToName(u == null ? "" : u.getRealName());
             t.setStoryTitle(storyMap.get(t.getStoryId()));
+            t.setProjectName(projectMap.get(t.getProjectId()));
+            t.setActualHours(hoursMap.getOrDefault(t.getId(), BigDecimal.ZERO));
         });
     }
 }

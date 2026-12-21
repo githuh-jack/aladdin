@@ -1,5 +1,6 @@
 package com.aladdin.system.init;
 
+import com.aladdin.common.security.config.SecurityProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
@@ -9,6 +10,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
+import java.security.SecureRandom;
 import java.util.List;
 
 /**
@@ -23,12 +25,22 @@ public class DataInitRunner implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(DataInitRunner.class);
 
+    /** 生产环境未指定初始管理员密码时，随机生成该长度的强密码 */
+    private static final int RANDOM_PASSWORD_LENGTH = 20;
+
+    /** 随机密码字符集(去除易混淆字符 0/O/1/l/I) */
+    private static final String PASSWORD_CHARS =
+            "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#$%&*";
+
     private final JdbcTemplate jdbcTemplate;
     private final PasswordEncoder passwordEncoder;
+    private final SecurityProperties securityProperties;
 
-    public DataInitRunner(JdbcTemplate jdbcTemplate, PasswordEncoder passwordEncoder) {
+    public DataInitRunner(JdbcTemplate jdbcTemplate, PasswordEncoder passwordEncoder,
+                          SecurityProperties securityProperties) {
         this.jdbcTemplate = jdbcTemplate;
         this.passwordEncoder = passwordEncoder;
+        this.securityProperties = securityProperties;
     }
 
     @Override
@@ -44,8 +56,15 @@ public class DataInitRunner implements ApplicationRunner {
             initMenus();
             initApps();
             initPaperBoatMenus();
+            initGoldMenus();
             initPm();
+            migrateUnifiedUsers();
+            // 生产环境禁止默认口令继续可用
+            enforceProductionDefaultPassword();
             log.info("数据初始化完成");
+        } catch (IllegalStateException e) {
+            // 安全配置缺失(如生产环境未设置初始管理员密码)必须中断启动
+            throw e;
         } catch (Exception e) {
             log.warn("数据初始化异常: {}", e.getMessage());
         }
@@ -85,10 +104,22 @@ public class DataInitRunner implements ApplicationRunner {
                     deptId, menuId, buildPaperBoatInitSql());
             log.info("初始化应用: 传信纸船");
         }
-        // 兼容升级：已存在的应用行补菜单节点与初始化语句
-        jdbcTemplate.update("UPDATE sys_app SET menu_id = ?, init_sql = ? " +
-                        "WHERE app_code = 'paper_boat' AND (menu_id IS NULL OR init_sql IS NULL OR init_sql = '')",
-                menuId, buildPaperBoatInitSql());
+        // 兼容升级：始终同步最新菜单节点与初始化语句(DDL均为 IF NOT EXISTS，可重复执行)
+        String initSql = buildPaperBoatInitSql();
+        jdbcTemplate.update("UPDATE sys_app SET menu_id = ?, init_sql = ? WHERE app_code = 'paper_boat'",
+                menuId, initSql);
+        // 已初始化过的环境：启动时自动补齐后续新增的表
+        Integer tablesInitialized = jdbcTemplate.queryForObject(
+                "SELECT tables_initialized FROM sys_app WHERE app_code = 'paper_boat'", Integer.class);
+        if (tablesInitialized != null && tablesInitialized == 1) {
+            for (String stmt : initSql.split(";")) {
+                String sql = stmt.trim();
+                if (sql.isEmpty()) {
+                    continue;
+                }
+                jdbcTemplate.execute(sql);
+            }
+        }
         // admin角色授权应用菜单根节点(NOT EXISTS判重，表无(role_id,resource_id)唯一键，INSERT IGNORE无法防重)
         if (menuId != null) {
             jdbcTemplate.update("INSERT INTO sys_role_resource (role_id, resource_id) " +
@@ -108,6 +139,7 @@ public class DataInitRunner implements ApplicationRunner {
             return;
         }
         List<String[]> menus = List.of(
+                new String[]{"/app/paper_boat/dashboard", "app/paper-boat/dashboard/index", "数据概览", "lucide:chart-pie", "0"},
                 new String[]{"/app/paper_boat/user", "app/paper-boat/user/index", "应用用户", "lucide:users", "1"},
                 new String[]{"/app/paper_boat/letter", "app/paper-boat/letter/index", "信件管理", "lucide:mail", "2"},
                 new String[]{"/app/paper_boat/coin", "app/paper-boat/coin/index", "铜钱流水", "lucide:coins", "3"},
@@ -140,6 +172,62 @@ public class DataInitRunner implements ApplicationRunner {
     }
 
     /**
+     * 初始化黄金投资菜单(根菜单 + 子页面菜单，幂等按path判重)
+     * 根菜单归零级，子菜单分别对应 views/biz/gold 下的独立页面
+     */
+    private void initGoldMenus() {
+        Long rootId = jdbcTemplate.queryForObject(
+                "SELECT id FROM sys_resource WHERE parent_id = 0 AND path = '/gold' ORDER BY id LIMIT 1", Long.class);
+        if (rootId == null) {
+            jdbcTemplate.update("INSERT INTO sys_resource (resource_name, parent_id, sort, path, component, resource_type, perms, icon, status, sys001, sys003, sys005, sys006) " +
+                    "VALUES ('黄金投资', 0, 2, '/gold', NULL, 'M', '', 'lucide:trending-up', 1, NOW(), 1, 1, 'system')");
+            rootId = jdbcTemplate.queryForObject(
+                    "SELECT id FROM sys_resource WHERE parent_id = 0 AND path = '/gold' ORDER BY id DESC LIMIT 1", Long.class);
+            log.info("初始化黄金投资菜单根节点");
+        } else {
+            jdbcTemplate.update("UPDATE sys_resource SET resource_name = '黄金投资', component = NULL, " +
+                    "icon = 'lucide:trending-up', status = 1, sys005 = 1 WHERE id = ?", rootId);
+        }
+        List<String[]> menus = List.of(
+                new String[]{"/gold/overview", "biz/gold/overview", "投资面板", "lucide:layout-dashboard", "1"},
+                new String[]{"/gold/trades", "biz/gold/trades", "买入流水", "lucide:receipt-text", "2"},
+                new String[]{"/gold/prices", "biz/gold/prices", "行情数据", "lucide:chart-line", "3"},
+                new String[]{"/gold/setting", "biz/gold/setting", "参数设置", "lucide:settings-2", "4"});
+        for (String[] m : menus) {
+            Long menuId = jdbcTemplate.queryForObject(
+                    "SELECT MAX(id) FROM sys_resource WHERE path = ? AND parent_id = ?",
+                    Long.class, m[0], rootId);
+            if (menuId == null) {
+                jdbcTemplate.update("INSERT INTO sys_resource (resource_name, parent_id, sort, path, component, resource_type, perms, icon, status, sys001, sys003, sys005, sys006) " +
+                                "VALUES (?, ?, ?, ?, ?, 'M', '', ?, 1, NOW(), 1, 1, 'system')",
+                        m[2], rootId, Integer.parseInt(m[4]), m[0], m[1], m[3]);
+                menuId = jdbcTemplate.queryForObject(
+                        "SELECT MAX(id) FROM sys_resource WHERE path = ? AND parent_id = ?",
+                        Long.class, m[0], rootId);
+                log.info("初始化黄金投资子菜单: {}", m[2]);
+            } else {
+                jdbcTemplate.update("UPDATE sys_resource SET resource_name = ?, sort = ?, component = ?, " +
+                                "icon = ?, status = 1, sys005 = 1 WHERE id = ?",
+                        m[2], Integer.parseInt(m[4]), m[1], m[3], menuId);
+            }
+            grantAdminResource(menuId);
+        }
+        grantAdminResource(rootId);
+        log.info("初始化黄金投资菜单完成");
+    }
+
+    /** admin角色授权资源(幂等，表无(role_id,resource_id)唯一键，用NOT EXISTS防重) */
+    private void grantAdminResource(Long resourceId) {
+        if (resourceId == null) {
+            return;
+        }
+        jdbcTemplate.update("INSERT INTO sys_role_resource (role_id, resource_id) " +
+                        "SELECT 1, ? FROM DUAL WHERE NOT EXISTS " +
+                        "(SELECT 1 FROM sys_role_resource WHERE role_id = 1 AND resource_id = ?)",
+                resourceId, resourceId);
+    }
+
+    /**
      * 传信纸船应用相关表初始化DDL(biz_user为应用用户表，其余统一biz_前缀)
      */
     private String buildPaperBoatInitSql() {
@@ -161,6 +249,7 @@ public class DataInitRunner implements ApplicationRunner {
                   `star_count` int DEFAULT 0 COMMENT '小星星累计数(每寄出一封信+1)',
                   `status` int DEFAULT 1,
                   `app_id` bigint DEFAULT NULL COMMENT '所属应用ID',
+                  `sys_user_id` bigint DEFAULT NULL COMMENT '统一账号sys_user.id',
                   `sys001` datetime DEFAULT NULL,
                   `sys002` datetime DEFAULT NULL,
                   `sys003` bigint DEFAULT NULL,
@@ -610,6 +699,198 @@ public class DataInitRunner implements ApplicationRunner {
                   KEY `idx_email` (`email`),
                   KEY `idx_send_time` (`send_time`)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='邮箱验证码发送记录'
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS `biz_order` (
+                  `id` bigint NOT NULL AUTO_INCREMENT,
+                  `user_id` bigint NOT NULL COMMENT '购买用户ID',
+                  `item_type` varchar(20) NOT NULL DEFAULT '' COMMENT 'stamp邮票/envelope信封',
+                  `item_id` bigint DEFAULT NULL COMMENT '商品ID',
+                  `item_name` varchar(100) DEFAULT '' COMMENT '商品名称快照',
+                  `quantity` int DEFAULT 1 COMMENT '数量',
+                  `unit_price` int DEFAULT 0 COMMENT '单价(文)',
+                  `total_price` int DEFAULT 0 COMMENT '总价(文)',
+                  `status` int DEFAULT 1 COMMENT '1已完成 2已退款',
+                  `sys001` datetime DEFAULT NULL,
+                  `sys002` datetime DEFAULT NULL,
+                  `sys003` bigint DEFAULT NULL,
+                  `sys004` bigint DEFAULT NULL,
+                  `sys005` int DEFAULT 1,
+                  `sys006` varchar(64) DEFAULT '',
+                  `sys007` varchar(64) DEFAULT '',
+                  PRIMARY KEY (`id`),
+                  KEY `idx_user_id` (`user_id`),
+                  KEY `idx_item_type` (`item_type`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='商品订单'
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS `biz_avatar_review` (
+                  `id` bigint NOT NULL AUTO_INCREMENT,
+                  `user_id` bigint NOT NULL COMMENT '提交用户ID',
+                  `file_name` varchar(200) DEFAULT '' COMMENT '存储文件名',
+                  `image_url` varchar(500) DEFAULT '' COMMENT '访问URL',
+                  `status` int DEFAULT 0 COMMENT '0待审 1通过 2拒绝',
+                  `remark` varchar(200) DEFAULT '' COMMENT '审核备注',
+                  `sys001` datetime DEFAULT NULL,
+                  `sys002` datetime DEFAULT NULL,
+                  `sys003` bigint DEFAULT NULL,
+                  `sys004` bigint DEFAULT NULL,
+                  `sys005` int DEFAULT 1,
+                  `sys006` varchar(64) DEFAULT '',
+                  `sys007` varchar(64) DEFAULT '',
+                  PRIMARY KEY (`id`),
+                  KEY `idx_user_id` (`user_id`),
+                  KEY `idx_status` (`status`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='头像审核记录'
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS `biz_medal` (
+                  `id` bigint NOT NULL AUTO_INCREMENT,
+                  `name` varchar(50) NOT NULL COMMENT '奖章名称',
+                  `icon` varchar(500) DEFAULT '' COMMENT '奖章图标URL',
+                  `description` varchar(500) DEFAULT '' COMMENT '奖章说明',
+                  `status` int DEFAULT 1 COMMENT '0停用 1启用',
+                  `sys001` datetime DEFAULT NULL,
+                  `sys002` datetime DEFAULT NULL,
+                  `sys003` bigint DEFAULT NULL,
+                  `sys004` bigint DEFAULT NULL,
+                  `sys005` int DEFAULT 1,
+                  `sys006` varchar(64) DEFAULT '',
+                  `sys007` varchar(64) DEFAULT '',
+                  PRIMARY KEY (`id`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='奖章定义'
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS `biz_user_medal` (
+                  `id` bigint NOT NULL AUTO_INCREMENT,
+                  `user_id` bigint NOT NULL COMMENT '用户ID',
+                  `medal_id` bigint NOT NULL COMMENT '奖章ID',
+                  `source` varchar(50) DEFAULT '' COMMENT '来源(report_reward举报奖励)',
+                  `sys001` datetime DEFAULT NULL,
+                  `sys002` datetime DEFAULT NULL,
+                  `sys003` bigint DEFAULT NULL,
+                  `sys004` bigint DEFAULT NULL,
+                  `sys005` int DEFAULT 1,
+                  `sys006` varchar(64) DEFAULT '',
+                  `sys007` varchar(64) DEFAULT '',
+                  PRIMARY KEY (`id`),
+                  KEY `idx_user_id` (`user_id`),
+                  KEY `idx_medal_id` (`medal_id`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户奖章'
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS `biz_report` (
+                  `id` bigint NOT NULL AUTO_INCREMENT,
+                  `letter_id` bigint NOT NULL COMMENT '被举报目标ID(信件/日记)',
+                  `target_type` varchar(20) DEFAULT 'letter' COMMENT 'letter信件 diary日记',
+                  `reporter_id` bigint NOT NULL COMMENT '举报人ID',
+                  `reported_id` bigint DEFAULT NULL COMMENT '被举报人ID',
+                  `category` varchar(50) DEFAULT '' COMMENT '举报类别',
+                  `description` varchar(1000) DEFAULT '' COMMENT '其他说明',
+                  `status` int DEFAULT 0 COMMENT '0待处理 1已处理',
+                  `reward_coins` int DEFAULT 0 COMMENT '奖励举报人铜钱数',
+                  `reward_stamp_id` bigint DEFAULT NULL COMMENT '奖励邮票ID',
+                  `reward_credit` int DEFAULT 0 COMMENT '奖励信用分',
+                  `reward_medal_id` bigint DEFAULT NULL COMMENT '奖励奖章ID',
+                  `confine_days` int DEFAULT 0 COMMENT '被举报人禁闭天数',
+                  `confine_started` int DEFAULT 0 COMMENT '禁闭是否已起算',
+                  `deduct_credit` int DEFAULT 0 COMMENT '被举报人扣减信用分',
+                  `reporter_mail_id` bigint DEFAULT NULL COMMENT '发给举报人的回复邮件ID',
+                  `reported_mail_id` bigint DEFAULT NULL COMMENT '发给被举报人的通知邮件ID',
+                  `admin_id` bigint DEFAULT NULL COMMENT '处理管理员ID',
+                  `handle_time` datetime DEFAULT NULL COMMENT '处理时间',
+                  `handle_remark` varchar(500) DEFAULT '' COMMENT '处理备注',
+                  `sys001` datetime DEFAULT NULL,
+                  `sys002` datetime DEFAULT NULL,
+                  `sys003` bigint DEFAULT NULL,
+                  `sys004` bigint DEFAULT NULL,
+                  `sys005` int DEFAULT 1,
+                  `sys006` varchar(64) DEFAULT '',
+                  `sys007` varchar(64) DEFAULT '',
+                  PRIMARY KEY (`id`),
+                  KEY `idx_reporter_id` (`reporter_id`),
+                  KEY `idx_reported_id` (`reported_id`),
+                  KEY `idx_status` (`status`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='信件/日记举报'
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS `biz_coin` (
+                  `id` bigint NOT NULL AUTO_INCREMENT,
+                  `user_id` bigint NOT NULL COMMENT '用户ID',
+                  `balance` int DEFAULT 0 COMMENT '当前铜钱余额',
+                  `sys001` datetime DEFAULT NULL,
+                  `sys002` datetime DEFAULT NULL,
+                  `sys003` bigint DEFAULT NULL,
+                  `sys004` bigint DEFAULT NULL,
+                  `sys005` int DEFAULT 1,
+                  `sys006` varchar(64) DEFAULT '',
+                  `sys007` varchar(64) DEFAULT '',
+                  PRIMARY KEY (`id`),
+                  KEY `idx_user_id` (`user_id`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户铜钱账户'
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS `biz_user_profile` (
+                  `id` bigint NOT NULL AUTO_INCREMENT,
+                  `user_id` bigint NOT NULL COMMENT '用户ID',
+                  `invite_code` varchar(16) DEFAULT '' COMMENT '邀请码',
+                  `gender` int DEFAULT 0 COMMENT '0保密 1男 2女',
+                  `region` varchar(100) DEFAULT '' COMMENT '地区',
+                  `region_secret` int DEFAULT 0 COMMENT '0公开 1保密',
+                  `age` int DEFAULT NULL COMMENT '年龄',
+                  `age_secret` int DEFAULT 0 COMMENT '0公开 1保密',
+                  `signature` varchar(200) DEFAULT '' COMMENT '个性签名',
+                  `avatar_url` varchar(500) DEFAULT '' COMMENT '审核通过后的头像URL',
+                  `avatar_status` int DEFAULT 0 COMMENT '0无 1待审 2已通过 3已拒绝',
+                  `credit_score` int DEFAULT 100 COMMENT '信用分',
+                  `reward_flags` int DEFAULT 0 COMMENT '一次性奖励标记位',
+                  `sys001` datetime DEFAULT NULL,
+                  `sys002` datetime DEFAULT NULL,
+                  `sys003` bigint DEFAULT NULL,
+                  `sys004` bigint DEFAULT NULL,
+                  `sys005` int DEFAULT 1,
+                  `sys006` varchar(64) DEFAULT '',
+                  `sys007` varchar(64) DEFAULT '',
+                  PRIMARY KEY (`id`),
+                  KEY `idx_user_id` (`user_id`),
+                  KEY `idx_invite_code` (`invite_code`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户资料'
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS `biz_credit_log` (
+                  `id` bigint NOT NULL AUTO_INCREMENT,
+                  `user_id` bigint NOT NULL COMMENT '用户ID',
+                  `change_val` int NOT NULL COMMENT '变动值(正加负减)',
+                  `balance` int NOT NULL COMMENT '变动后余额',
+                  `reason` varchar(200) DEFAULT '' COMMENT '变动原因',
+                  `sys001` datetime DEFAULT NULL,
+                  `sys002` datetime DEFAULT NULL,
+                  `sys003` bigint DEFAULT NULL,
+                  `sys004` bigint DEFAULT NULL,
+                  `sys005` int DEFAULT 1,
+                  `sys006` varchar(64) DEFAULT '',
+                  `sys007` varchar(64) DEFAULT '',
+                  PRIMARY KEY (`id`),
+                  KEY `idx_user_id` (`user_id`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='信用分变动记录'
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS `biz_checkin_record` (
+                  `id` bigint NOT NULL AUTO_INCREMENT,
+                  `user_id` bigint NOT NULL COMMENT '用户ID',
+                  `checkin_date` date NOT NULL COMMENT '签到日期',
+                  `coin` int DEFAULT 0 COMMENT '本次获得铜钱',
+                  `streak_days` int DEFAULT 1 COMMENT '连续签到天数',
+                  `sys001` datetime DEFAULT NULL,
+                  `sys002` datetime DEFAULT NULL,
+                  `sys003` bigint DEFAULT NULL,
+                  `sys004` bigint DEFAULT NULL,
+                  `sys005` int DEFAULT 1,
+                  `sys006` varchar(64) DEFAULT '',
+                  `sys007` varchar(64) DEFAULT '',
+                  PRIMARY KEY (`id`),
+                  KEY `idx_user_date` (`user_id`, `checkin_date`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='每日签到记录'
                 """);
         return String.join(";\n\n", ddls) + ";";
     }
@@ -653,9 +934,17 @@ public class DataInitRunner implements ApplicationRunner {
         log.info("初始化角色数据完成");
     }
 
+    /**
+     * 开发环境专用：将 admin/user01 的密码重置为 123456。
+     * 生产环境(dev-mode=false)不会执行，避免出现可登录的默认口令账号。
+     */
     private void resetDevPassword() {
-        jdbcTemplate.update("UPDATE sys_user SET password = '123456' WHERE username IN ('admin', 'user01') AND password LIKE '$2a$%'");
-        log.info("重置开发环境密码完成");
+        if (!securityProperties.isDevMode()) {
+            return;
+        }
+        String encoded = passwordEncoder.encode("123456");
+        jdbcTemplate.update("UPDATE sys_user SET password = ? WHERE username IN ('admin', 'user01')", encoded);
+        log.info("开发环境已重置默认账号密码(admin/user01: 123456)");
     }
 
     private void initResources() {
@@ -709,17 +998,32 @@ public class DataInitRunner implements ApplicationRunner {
         log.info("初始化资源权限数据完成(含系统管理菜单1-31、仪表盘32-34、应用管理35-38)");
     }
 
+    /**
+     * 初始化管理员账号。
+     * 开发环境使用默认密码 123456 方便调试；
+     * 生产环境使用环境变量 ALADDIN_INIT_ADMIN_PASSWORD 或随机强密码，不再创建演示账号 user01。
+     */
     private void initUser() {
-        // 确保admin用户存在
+        // 确保 admin 用户存在
         Integer adminCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM sys_user WHERE username = 'admin'", Integer.class);
         if (adminCount == null || adminCount == 0) {
+            String rawPassword = resolveInitAdminPassword();
             jdbcTemplate.update("INSERT INTO sys_user (username, password, nickname, email, phone, dept_id, status, sys001, sys003, sys005, sys006) VALUES " +
-                    "('admin', '123456', '超级管理员', 'admin@aladdin.com', '13800138000', 1, 1, NOW(), 1, 1, 'system')");
-            // 关联admin角色
+                            "('admin', ?, '超级管理员', 'admin@aladdin.com', '13800138000', 1, 1, NOW(), 1, 1, 'system')",
+                    passwordEncoder.encode(rawPassword));
+            // 关联 admin 角色
             jdbcTemplate.update("INSERT IGNORE INTO sys_user_role (user_id, role_id) " +
                     "SELECT id, 1 FROM sys_user WHERE username = 'admin'");
-            log.info("初始化超级管理员完成");
+            if (securityProperties.isDevMode()) {
+                log.info("初始化超级管理员完成(开发环境默认密码: 123456)");
+            } else {
+                log.warn("已初始化超级管理员账号 admin，初始密码由 ALADDIN_INIT_ADMIN_PASSWORD 指定，请登录后立即修改");
+            }
+        }
+        // 生产环境不创建演示账号
+        if (!securityProperties.isDevMode()) {
+            return;
         }
         Integer count = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM sys_user WHERE username = 'user01'", Integer.class);
@@ -727,8 +1031,79 @@ public class DataInitRunner implements ApplicationRunner {
             return;
         }
         jdbcTemplate.update("INSERT INTO sys_user (username, password, nickname, email, phone, dept_id, status, sys001, sys003, sys005, sys006) VALUES " +
-                "('user01', '123456', '普通用户', 'user01@aladdin.com', '13800138001', 1, 1, NOW(), 1, 1, 'system')");
-        log.info("初始化普通用户完成");
+                        "('user01', ?, '普通用户', 'user01@aladdin.com', '13800138001', 1, 1, NOW(), 1, 1, 'system')",
+                passwordEncoder.encode("123456"));
+        log.info("初始化普通用户完成(开发环境)");
+    }
+
+    /**
+     * 解析生产环境初始管理员密码：必须通过 ALADDIN_INIT_ADMIN_PASSWORD 注入，禁止生成后写入日志。
+     */
+    private String resolveInitAdminPassword() {
+        if (securityProperties.isDevMode()) {
+            return "123456";
+        }
+        String envPassword = System.getenv("ALADDIN_INIT_ADMIN_PASSWORD");
+        if (envPassword == null || envPassword.trim().isEmpty()) {
+            throw new IllegalStateException("生产环境必须设置 ALADDIN_INIT_ADMIN_PASSWORD 初始化管理员密码");
+        }
+        if (envPassword.trim().length() < 10) {
+            throw new IllegalStateException("ALADDIN_INIT_ADMIN_PASSWORD 长度至少10位");
+        }
+        return envPassword.trim();
+    }
+
+    /**
+     * 生产环境启动校验：若初始化账号仍使用默认口令 123456(或非 BCrypt 明文)，
+     * 自动替换为随机强密码并在启动日志中输出，确保默认口令不会在正式环境生效。
+     */
+    private void enforceProductionDefaultPassword() {
+        if (securityProperties.isDevMode()) {
+            return;
+        }
+        resetInsecureDefaultPassword("admin");
+        resetInsecureDefaultPassword("user01");
+    }
+
+    /**
+     * 检查并重置单个系统账号的不安全密码
+     */
+    private void resetInsecureDefaultPassword(String username) {
+        try {
+            List<java.util.Map<String, Object>> rows = jdbcTemplate.queryForList(
+                    "SELECT id, password FROM sys_user WHERE username = ?", username);
+            for (java.util.Map<String, Object> row : rows) {
+                Object id = row.get("id");
+                Object value = row.get("password");
+                String stored = value == null ? null : value.toString();
+                // 非 BCrypt 或仍为默认口令 123456 均视为不安全
+                boolean insecure = !isBCrypt(stored)
+                        || passwordEncoder.matches("123456", stored);
+                if (!insecure) {
+                    continue;
+                }
+                String newPassword = resolveInitAdminPassword();
+                jdbcTemplate.update("UPDATE sys_user SET password = ? WHERE id = ?",
+                        passwordEncoder.encode(newPassword), id);
+                log.warn("账号[{}]仍在使用默认密码，已重置为 ALADDIN_INIT_ADMIN_PASSWORD 指定的密码，请登录后立即修改", username);
+            }
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("检查账号[{}]默认密码失败: {}", username, e.getMessage());
+        }
+    }
+
+    /**
+     * 生成随机强密码(含大小写字母、数字和特殊字符)
+     */
+    private String randomPassword() {
+        SecureRandom random = new SecureRandom();
+        StringBuilder builder = new StringBuilder(RANDOM_PASSWORD_LENGTH);
+        for (int i = 0; i < RANDOM_PASSWORD_LENGTH; i++) {
+            builder.append(PASSWORD_CHARS.charAt(random.nextInt(PASSWORD_CHARS.length())));
+        }
+        return builder.toString();
     }
 
     private void initRoleResource() {
@@ -877,6 +1252,15 @@ public class DataInitRunner implements ApplicationRunner {
                 }
             }
         }
+        // 任务生命周期记录迁移到通用生命周期表(幂等)
+        try {
+            jdbcTemplate.update("INSERT INTO pm_lifecycle_log (biz_type, biz_id, action, from_user_id, to_user_id, hours, remark, sys001, sys005, sys006) " +
+                    "SELECT 'task', t.task_id, t.action, t.from_user_id, t.to_user_id, t.hours, t.remark, t.sys001, 1, 'pm' FROM pm_task_log t " +
+                    "WHERE NOT EXISTS (SELECT 1 FROM pm_lifecycle_log l WHERE l.biz_type = 'task' AND l.biz_id = t.task_id " +
+                    "AND l.action = t.action AND l.sys001 = t.sys001)");
+        } catch (Exception e) {
+            log.warn("任务生命周期记录迁移跳过: {}", e.getMessage());
+        }
         migratePmColumns();
     }
 
@@ -888,7 +1272,14 @@ public class DataInitRunner implements ApplicationRunner {
                 "ALTER TABLE pm_bug ADD COLUMN resolve_remark varchar(500) DEFAULT '' COMMENT '解决说明'",
                 "ALTER TABLE pm_bug ADD COLUMN remark varchar(500) DEFAULT '' COMMENT '转发/领取说明'",
                 "ALTER TABLE pm_task ADD COLUMN finished_time datetime DEFAULT NULL COMMENT '完成时间'",
-                "ALTER TABLE pm_project ADD COLUMN phase varchar(20) DEFAULT 'research' COMMENT '项目阶段'");
+                "ALTER TABLE pm_project ADD COLUMN phase varchar(20) DEFAULT 'research' COMMENT '项目阶段'",
+                "ALTER TABLE pm_project ADD COLUMN estimate_hours decimal(10,1) DEFAULT 0 COMMENT '预计工时(小时)'",
+                "ALTER TABLE pm_story ADD COLUMN estimate_hours decimal(8,1) DEFAULT 0 COMMENT '预计工时(小时)'",
+                "ALTER TABLE pm_story ADD COLUMN release_id bigint DEFAULT NULL COMMENT '关联发布ID'",
+                "ALTER TABLE pm_bug ADD COLUMN story_id bigint DEFAULT NULL COMMENT '关联需求ID'",
+                "ALTER TABLE pm_bug ADD COLUMN release_id bigint DEFAULT NULL COMMENT '关联发布ID'",
+                "ALTER TABLE pm_case ADD COLUMN story_id bigint DEFAULT NULL COMMENT '关联需求ID'",
+                "ALTER TABLE pm_release ADD COLUMN release_date date DEFAULT NULL COMMENT '发布日期'");
         for (String sql : alters) {
             try {
                 jdbcTemplate.execute(sql);
@@ -910,27 +1301,36 @@ public class DataInitRunner implements ApplicationRunner {
         }
         Long rootId = jdbcTemplate.queryForObject(
                 "SELECT id FROM sys_resource WHERE parent_id = 0 AND path = '/app/pm' ORDER BY id LIMIT 1", Long.class);
-        // 子菜单(幂等按path+parent判重)
+        // 兼容升级：产品管理并入项目管理(产品/模块/需求等作为项目详情的一部分)，移除产品管理菜单
+        List<Long> removedProductMenuIds = jdbcTemplate.queryForList(
+                "SELECT id FROM sys_resource WHERE parent_id = ? AND path = '/app/pm/product'", Long.class, rootId);
+        for (Long menuId : removedProductMenuIds) {
+            jdbcTemplate.update("DELETE FROM sys_role_resource WHERE resource_id = ?", menuId);
+        }
+        jdbcTemplate.update("DELETE FROM sys_resource WHERE parent_id = ? AND path = '/app/pm/product'", rootId);
+        // 子菜单(幂等按path+parent判重；已存在则同步名称/组件/图标/排序)
         List<String[]> menus = List.of(
+                new String[]{"/app/pm/dashboard", "app/pm/dashboard/index", "分析概览", "lucide:chart-pie", "0"},
                 new String[]{"/app/pm/dept", "app/pm/dept/index", "部门管理", "lucide:building-2", "1"},
                 new String[]{"/app/pm/user", "app/pm/user/index", "用户管理", "lucide:users", "2"},
                 new String[]{"/app/pm/program", "app/pm/program/index", "项目集管理", "lucide:layers", "3"},
-                new String[]{"/app/pm/product", "app/pm/product/index", "产品管理", "lucide:package", "4"},
-                new String[]{"/app/pm/module", "app/pm/module/index", "模块维护", "lucide:list-tree", "5"},
-                new String[]{"/app/pm/plan", "app/pm/plan/index", "计划维护", "lucide:calendar-days", "6"},
-                new String[]{"/app/pm/story", "app/pm/story/index", "需求管理", "lucide:lightbulb", "7"},
-                new String[]{"/app/pm/release", "app/pm/release/index", "发布管理", "lucide:rocket", "8"},
-                new String[]{"/app/pm/project", "app/pm/project/index", "项目管理", "lucide:kanban-square", "9"},
-                new String[]{"/app/pm/task", "app/pm/task/index", "任务管理", "lucide:square-check-big", "10"},
-                new String[]{"/app/pm/bug", "app/pm/bug/index", "缺陷管理", "lucide:bug", "11"},
-                new String[]{"/app/pm/case", "app/pm/case/index", "用例管理", "lucide:flask-conical", "12"},
-                new String[]{"/app/pm/commit", "app/pm/commit/index", "代码提交", "lucide:git-commit-horizontal", "13"},
-                new String[]{"/app/pm/flow", "app/pm/flow/index", "流程配置", "lucide:git-merge", "14"},
-                new String[]{"/app/pm/flowtodo", "app/pm/flowtodo/index", "流程待办", "lucide:list-filter", "15"},
-                new String[]{"/app/pm/workbench", "app/pm/workbench/index", "工作台", "lucide:layout-dashboard", "16"},
-                new String[]{"/app/pm/stat", "app/pm/stat/index", "工时统计", "lucide:chart-column", "17"},
-                new String[]{"/app/pm/worklog", "app/pm/worklog/index", "工时日历", "lucide:calendar-clock", "18"},
-                new String[]{"/app/pm/file", "app/pm/file/index", "项目文件", "lucide:folder-open", "19"});
+                new String[]{"/app/pm/module", "app/pm/module/index", "模块维护", "lucide:list-tree", "4"},
+                new String[]{"/app/pm/plan", "app/pm/plan/index", "计划维护", "lucide:calendar-days", "5"},
+                new String[]{"/app/pm/story", "app/pm/story/index", "需求管理", "lucide:lightbulb", "6"},
+                new String[]{"/app/pm/release", "app/pm/release/index", "发布管理", "lucide:rocket", "7"},
+                new String[]{"/app/pm/project", "app/pm/project/index", "项目管理", "lucide:kanban-square", "8"},
+                new String[]{"/app/pm/project-workbench", "app/pm/project-workbench/index", "项目工作台", "lucide:gauge", "9"},
+                new String[]{"/app/pm/task", "app/pm/task/index", "任务广场", "lucide:square-check-big", "10"},
+                new String[]{"/app/pm/my-task", "app/pm/task/index", "我的任务", "lucide:clipboard-list", "11"},
+                new String[]{"/app/pm/bug", "app/pm/bug/index", "缺陷管理", "lucide:bug", "12"},
+                new String[]{"/app/pm/case", "app/pm/case/index", "用例管理", "lucide:flask-conical", "13"},
+                new String[]{"/app/pm/commit", "app/pm/commit/index", "代码提交", "lucide:git-commit-horizontal", "14"},
+                new String[]{"/app/pm/flow", "app/pm/flow/index", "流程配置", "lucide:git-merge", "15"},
+                new String[]{"/app/pm/flowtodo", "app/pm/flowtodo/index", "流程待办", "lucide:list-filter", "16"},
+                new String[]{"/app/pm/workbench", "app/pm/workbench/index", "工作台", "lucide:layout-dashboard", "17"},
+                new String[]{"/app/pm/stat", "app/pm/stat/index", "工时统计", "lucide:chart-column", "18"},
+                new String[]{"/app/pm/worklog", "app/pm/worklog/index", "工时日历", "lucide:calendar-clock", "19"},
+                new String[]{"/app/pm/file", "app/pm/file/index", "项目文件", "lucide:folder-open", "20"});
         for (String[] m : menus) {
             Integer count = jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM sys_resource WHERE path = ? AND parent_id = ?", Integer.class, m[0], rootId);
@@ -942,6 +1342,10 @@ public class DataInitRunner implements ApplicationRunner {
                         "SELECT id FROM sys_resource WHERE path = ? AND parent_id = ? ORDER BY id DESC LIMIT 1", Long.class, m[0], rootId);
                 jdbcTemplate.update("INSERT IGNORE INTO sys_role_resource (role_id, resource_id) VALUES (1, ?)", menuId);
                 log.info("初始化项目管理子菜单: {}", m[2]);
+            } else {
+                jdbcTemplate.update("UPDATE sys_resource SET resource_name = ?, component = ?, icon = ?, sort = ?, " +
+                                "status = 1, sys005 = 1 WHERE parent_id = ? AND path = ?",
+                        m[2], m[1], m[3], Integer.parseInt(m[4]), rootId, m[0]);
             }
         }
         // 授权根节点给admin角色
@@ -962,10 +1366,15 @@ public class DataInitRunner implements ApplicationRunner {
     }
 
     /**
-     * 演示数据：仅当pm_user为空时播种(首启初始化)
-     * 账号密码统一 123456：admin/owner01/pm01/mgr01/dev01/dev02/qa01
+     * 演示数据：仅当 pm_user 为空且处于开发环境时播种(首启初始化)。
+     * 账号密码统一 123456：admin/owner01/pm01/mgr01/dev01/dev02/qa01。
+     * 生产环境必须由管理员手工创建项目账号，禁止初始化已知口令的演示用户。
      */
     private void initPmDemoData() {
+        if (!securityProperties.isDevMode()) {
+            log.info("生产环境跳过PM演示数据初始化");
+            return;
+        }
         Integer userCount = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM pm_user", Integer.class);
         if (userCount == null || userCount > 0) {
             return;
@@ -1024,17 +1433,17 @@ public class DataInitRunner implements ApplicationRunner {
                 "VALUES (" + productId + ", 'V1.0 迭代计划', '首版交付：基础门禁功能', 2, " + now + ", 1, 1, 'pm')");
         Long planId = queryId("pm_plan", "title", "V1.0 迭代计划");
         // 需求
-        jdbcTemplate.update("INSERT INTO pm_story (product_id, module_id, plan_id, title, description, priority, status, sys001, sys003, sys005, sys006) " +
-                "VALUES (" + productId + ", " + moduleId + ", " + planId + ", '刷卡开门', '支持IC卡刷卡开门，响应时间<1s', 4, 'active', " + now + ", 1, 1, 'pm'), " +
-                "(" + productId + ", " + moduleId + ", " + planId + ", '密码开门', '支持数字密码开门', 3, 'active', " + now + ", 1, 1, 'pm'), " +
-                "(" + productId + ", " + moduleId + ", " + planId + ", '人脸识别开门', '支持人脸识别开门', 2, 'draft', " + now + ", 1, 1, 'pm'), " +
-                "(" + productId2 + ", NULL, NULL, '访客预约码', '访客线上预约生成通行码', 3, 'active', " + now + ", 1, 1, 'pm')");
+        jdbcTemplate.update("INSERT INTO pm_story (product_id, module_id, plan_id, title, description, priority, estimate_hours, status, sys001, sys003, sys005, sys006) " +
+                "VALUES (" + productId + ", " + moduleId + ", " + planId + ", '刷卡开门', '支持IC卡刷卡开门，响应时间<1s', 4, 16, 'active', " + now + ", 1, 1, 'pm'), " +
+                "(" + productId + ", " + moduleId + ", " + planId + ", '密码开门', '支持数字密码开门', 3, 12, 'active', " + now + ", 1, 1, 'pm'), " +
+                "(" + productId + ", " + moduleId + ", " + planId + ", '人脸识别开门', '支持人脸识别开门', 2, 24, 'draft', " + now + ", 1, 1, 'pm'), " +
+                "(" + productId2 + ", NULL, NULL, '访客预约码', '访客线上预约生成通行码', 3, 8, 'active', " + now + ", 1, 1, 'pm')");
         // 发布
         jdbcTemplate.update("INSERT INTO pm_release (product_id, name, description, status, sys001, sys003, sys005, sys006) " +
                 "VALUES (" + productId + ", 'V1.0.0', '首个正式版本', 0, " + now + ", 1, 1, 'pm')");
         // 项目
-        jdbcTemplate.update("INSERT INTO pm_project (name, program_id, manager_id, description, budget, phase, status, sys001, sys003, sys005, sys006) " +
-                "VALUES ('门禁一期', " + programId + ", " + mgrId + ", '门禁系统一期交付', 800000, 'develop', 1, " + now + ", 1, 1, 'pm')");
+        jdbcTemplate.update("INSERT INTO pm_project (name, program_id, manager_id, description, budget, estimate_hours, phase, status, sys001, sys003, sys005, sys006) " +
+                "VALUES ('门禁一期', " + programId + ", " + mgrId + ", '门禁系统一期交付', 800000, 120, 'develop', 1, " + now + ", 1, 1, 'pm')");
         Long projectId = queryId("pm_project", "name", "门禁一期");
         jdbcTemplate.update("INSERT INTO pm_project_product (project_id, product_id) VALUES (" + projectId + ", " + productId + ")");
         jdbcTemplate.update("INSERT INTO pm_project_story (project_id, story_id) " +
@@ -1074,6 +1483,146 @@ public class DataInitRunner implements ApplicationRunner {
         log.info("初始化项目管理系统演示数据完成(admin/owner01/pm01/mgr01/dev01/dev02/qa01, 密码123456)");
     }
 
+    // ==================================================================================
+    // 账号统一：biz_user/pm_user 关联 sys_user，历史数据启动时幂等迁移并默认开通应用服务
+    // ==================================================================================
+
+    /**
+     * 统一账号迁移(幂等)
+     * 1. biz_user/pm_user 补齐 sys_user_id 列
+     * 2. 未关联的历史用户按用户名匹配 sys_user，不存在则创建
+     * 3. 回填关联并默认开通 paper_boat / pm 应用服务
+     */
+    private void migrateUnifiedUsers() {
+        try {
+            addColumnIfMissing("biz_user", "sys_user_id",
+                    "ALTER TABLE `biz_user` ADD COLUMN `sys_user_id` bigint DEFAULT NULL COMMENT '统一账号sys_user.id'");
+            addColumnIfMissing("pm_user", "sys_user_id",
+                    "ALTER TABLE `pm_user` ADD COLUMN `sys_user_id` bigint DEFAULT NULL COMMENT '统一账号sys_user.id'");
+            migrateProfileUsers("biz_user", "biz", "paper_boat");
+            migrateProfileUsers("pm_user", "pm", "pm");
+        } catch (Exception e) {
+            log.warn("统一账号迁移异常: {}", e.getMessage());
+        }
+    }
+
+    private void migrateProfileUsers(String table, String userType, String appCode) {
+        if (!tableExists(table)) {
+            return;
+        }
+        List<java.util.Map<String, Object>> rows = jdbcTemplate.queryForList("SELECT * FROM `" + table + "`");
+        int migrated = 0;
+        for (java.util.Map<String, Object> row : rows) {
+            if (mapValue(row, "sys_user_id") != null) {
+                continue;
+            }
+            String username = mapString(row, "username");
+            if (username.isEmpty()) {
+                continue;
+            }
+            Long sysUserId = querySysUserId(username);
+            if (sysUserId == null) {
+                String password = mapString(row, "password");
+                if (!isBCrypt(password)) {
+                    // 开发环境沿用默认密码方便调试；生产环境生成随机密码，防止历史明文口令直接可用
+                    if (securityProperties.isDevMode()) {
+                        password = passwordEncoder.encode("123456");
+                    } else {
+                        password = passwordEncoder.encode(randomPassword());
+                        log.warn("历史账号[{}]密码格式不符合BCrypt规范，已迁移为随机密码，请管理员重置", username);
+                    }
+                }
+                String realName = mapString(row, "real_name");
+                String nickname = mapString(row, "nickname");
+                if (nickname.isEmpty()) {
+                    nickname = realName;
+                }
+                Object statusValue = mapValue(row, "status");
+                int status = statusValue instanceof Number ? ((Number) statusValue).intValue() : 1;
+                jdbcTemplate.update("INSERT INTO sys_user (username, password, nickname, real_name, email, status, sys001, sys003, sys005, sys006) " +
+                                "VALUES (?, ?, ?, ?, ?, ?, NOW(), 1, 1, ?)",
+                        username, password, nickname, realName, mapString(row, "email"), status, userType);
+                sysUserId = querySysUserId(username);
+            }
+            if (sysUserId == null) {
+                log.warn("统一账号迁移跳过: table={}, id={}, username={}", table, mapValue(row, "id"), username);
+                continue;
+            }
+            Object id = mapValue(row, "id");
+            jdbcTemplate.update("UPDATE `" + table + "` SET sys_user_id = ? WHERE id = ?", sysUserId, id);
+            jdbcTemplate.update("INSERT INTO sys_user_app (user_id, app_code, status, sys001, sys005) " +
+                            "VALUES (?, ?, 1, NOW(), 1) ON DUPLICATE KEY UPDATE status = 1, sys005 = 1, sys002 = NOW()",
+                    sysUserId, appCode);
+            migrated++;
+        }
+        if (migrated > 0) {
+            log.info("统一账号迁移完成: {} 个{}用户已关联sys_user并开通{}服务", migrated, userType, appCode);
+        }
+    }
+
+    private Long querySysUserId(String username) {
+        List<Long> ids = jdbcTemplate.queryForList(
+                "SELECT id FROM sys_user WHERE username = ? LIMIT 1", Long.class, username);
+        return ids.isEmpty() ? null : ids.get(0);
+    }
+
+    private void addColumnIfMissing(String table, String column, String alterSql) {
+        if (!tableExists(table) || columnExists(table, column)) {
+            return;
+        }
+        jdbcTemplate.execute(alterSql);
+        log.info("表{}补齐字段: {}", table, column);
+    }
+
+    private boolean tableExists(String tableName) {
+        try {
+            Integer count = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?",
+                    Integer.class, tableName);
+            return count != null && count > 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean columnExists(String tableName, String columnName) {
+        try {
+            Integer count = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?",
+                    Integer.class, tableName, columnName);
+            return count != null && count > 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private Object mapValue(java.util.Map<String, Object> row, String key) {
+        if (row.containsKey(key)) {
+            return row.get(key);
+        }
+        for (java.util.Map.Entry<String, Object> entry : row.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(key)) {
+                return entry.getValue();
+            }
+        }
+        return null;
+    }
+
+    private String mapString(java.util.Map<String, Object> row, String key) {
+        Object value = mapValue(row, key);
+        return value == null ? "" : value.toString().trim();
+    }
+
+    /**
+     * 判断密码是否为 BCrypt 哈希(兼容 $2a$ / $2b$ / $2y$)
+     */
+    private boolean isBCrypt(String password) {
+        if (password == null) {
+            return false;
+        }
+        return password.startsWith("$2a$") || password.startsWith("$2b$") || password.startsWith("$2y$");
+    }
+
     private Long queryId(String table, String column, String value) {
         return jdbcTemplate.queryForObject(
                 "SELECT id FROM " + table + " WHERE " + column + " = ? ORDER BY id DESC LIMIT 1", Long.class, value);
@@ -1097,6 +1646,7 @@ public class DataInitRunner implements ApplicationRunner {
                         "  `leader` varchar(50) DEFAULT '',\n  `status` int DEFAULT 1,\n" + audit + tail + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PM部门'",
                 "CREATE TABLE IF NOT EXISTS `pm_user` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n" +
                         "  `username` varchar(50) NOT NULL,\n  `password` varchar(100) NOT NULL,\n  `real_name` varchar(50) DEFAULT '',\n" +
+                        "  `sys_user_id` bigint DEFAULT NULL COMMENT '统一账号sys_user.id',\n" +
                         "  `dept_id` bigint DEFAULT NULL,\n  `role` varchar(20) DEFAULT 'dev' COMMENT 'admin/owner/product/manager/dev/tester',\n" +
                         "  `email` varchar(50) DEFAULT '',\n  `phone` varchar(20) DEFAULT '',\n  `status` int DEFAULT 1,\n" + audit +
                         "  PRIMARY KEY (`id`),\n  UNIQUE KEY `uk_username` (`username`)\n" +
@@ -1121,14 +1671,19 @@ public class DataInitRunner implements ApplicationRunner {
                 "CREATE TABLE IF NOT EXISTS `pm_story` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n" +
                         "  `product_id` bigint NOT NULL,\n  `module_id` bigint DEFAULT NULL,\n  `plan_id` bigint DEFAULT NULL,\n" +
                         "  `title` varchar(200) NOT NULL,\n  `description` text,\n  `priority` int DEFAULT 3 COMMENT '1低2中3高4最高',\n" +
+                        "  `estimate_hours` decimal(8,1) DEFAULT 0 COMMENT '预计工时(小时)',\n" +
                         "  `status` varchar(20) DEFAULT 'draft' COMMENT 'draft/active/closed',\n  `closed_reason` varchar(200) DEFAULT '',\n" +
+                        "  `release_id` bigint DEFAULT NULL COMMENT '关联发布ID',\n" +
                         audit + tail + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PM需求'",
                 "CREATE TABLE IF NOT EXISTS `pm_release` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n" +
                         "  `product_id` bigint NOT NULL,\n  `name` varchar(100) DEFAULT '',\n  `description` varchar(500) DEFAULT '',\n" +
-                        "  `status` int DEFAULT 0 COMMENT '0未发布 1已发布',\n" + audit + tail + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PM产品发布'",
+                        "  `status` int DEFAULT 0 COMMENT '0未发布 1已发布',\n" +
+                        "  `release_date` date DEFAULT NULL COMMENT '发布日期',\n" +
+                        audit + tail + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PM产品发布'",
                 "CREATE TABLE IF NOT EXISTS `pm_project` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n" +
                         "  `name` varchar(100) NOT NULL,\n  `program_id` bigint DEFAULT NULL,\n  `manager_id` bigint DEFAULT NULL,\n" +
                         "  `description` varchar(500) DEFAULT '',\n  `budget` decimal(14,2) DEFAULT 0,\n" +
+                        "  `estimate_hours` decimal(10,1) DEFAULT 0 COMMENT '预计工时(小时)',\n" +
                         "  `start_date` date DEFAULT NULL,\n  `end_date` date DEFAULT NULL,\n  `status` int DEFAULT 1 COMMENT '1进行中 0已结束',\n" +
                         "  `phase` varchar(20) DEFAULT 'research' COMMENT 'research调研/requirement需求整理/develop研发/online上线/ops运维/archive归档',\n" +
                         audit + tail + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PM项目'",
@@ -1153,12 +1708,15 @@ public class DataInitRunner implements ApplicationRunner {
                         "  `status` varchar(20) DEFAULT 'active' COMMENT 'active/resolved/closed',\n  `opened_by` bigint DEFAULT NULL,\n" +
                         "  `assigned_to` bigint DEFAULT NULL,\n  `resolved_by` bigint DEFAULT NULL,\n  `resolution` varchar(20) DEFAULT NULL,\n" +
                         "  `resolve_remark` varchar(500) DEFAULT '' COMMENT '解决说明',\n  `remark` varchar(500) DEFAULT '' COMMENT '转发/领取说明',\n" +
+                        "  `story_id` bigint DEFAULT NULL COMMENT '关联需求ID',\n  `release_id` bigint DEFAULT NULL COMMENT '关联发布ID',\n" +
                         audit + tail + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PM缺陷'",
                 "CREATE TABLE IF NOT EXISTS `pm_case` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n" +
                         "  `product_id` bigint NOT NULL,\n  `module_id` bigint DEFAULT NULL,\n  `title` varchar(200) NOT NULL,\n" +
                         "  `priority` int DEFAULT 3,\n  `steps` text,\n  `expected` text,\n" +
                         "  `last_result` varchar(20) DEFAULT 'none' COMMENT 'none/pass/fail/blocked',\n" +
-                        "  `executed_by` bigint DEFAULT NULL,\n  `executed_time` datetime DEFAULT NULL,\n" + audit + tail + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PM测试用例'",
+                        "  `executed_by` bigint DEFAULT NULL,\n  `executed_time` datetime DEFAULT NULL,\n" +
+                        "  `story_id` bigint DEFAULT NULL COMMENT '关联需求ID',\n" +
+                        audit + tail + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PM测试用例'",
                 "CREATE TABLE IF NOT EXISTS `pm_commit` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n" +
                         "  `task_id` bigint DEFAULT NULL,\n  `user_id` bigint DEFAULT NULL,\n  `code_url` varchar(500) DEFAULT '',\n" +
                         "  `remark` varchar(500) DEFAULT '',\n  `commit_time` datetime DEFAULT NULL,\n" + audit + tail + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PM代码提交'",
@@ -1191,6 +1749,17 @@ public class DataInitRunner implements ApplicationRunner {
                         "  `user_id` bigint NOT NULL,\n  `work_date` date DEFAULT NULL,\n" +
                         "  `hours` decimal(5,1) DEFAULT 0 COMMENT '工时(小时)',\n  `content` varchar(500) DEFAULT '',\n" +
                         audit + tail + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PM工时记录'",
+                "CREATE TABLE IF NOT EXISTS `pm_task_log` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n" +
+                        "  `task_id` bigint NOT NULL,\n  `action` varchar(20) NOT NULL COMMENT 'create/edit/claim/start/done/close/forward/worklog',\n" +
+                        "  `from_user_id` bigint DEFAULT NULL,\n  `to_user_id` bigint DEFAULT NULL,\n" +
+                        "  `hours` decimal(5,1) DEFAULT NULL,\n  `remark` varchar(500) DEFAULT '',\n" +
+                        audit + "  PRIMARY KEY (`id`),\n  KEY `idx_task` (`task_id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PM任务生命周期记录'",
+                "CREATE TABLE IF NOT EXISTS `pm_lifecycle_log` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n" +
+                        "  `biz_type` varchar(20) NOT NULL COMMENT 'story/task/case/bug',\n  `biz_id` bigint NOT NULL,\n" +
+                        "  `action` varchar(30) NOT NULL COMMENT 'create/edit/claim/start/done/close/reopen/forward/resolve/verify/execute/worklog',\n" +
+                        "  `from_user_id` bigint DEFAULT NULL,\n  `to_user_id` bigint DEFAULT NULL,\n" +
+                        "  `hours` decimal(5,1) DEFAULT NULL,\n  `remark` varchar(500) DEFAULT '',\n" +
+                        audit + "  PRIMARY KEY (`id`),\n  KEY `idx_biz` (`biz_type`,`biz_id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PM生命周期操作记录'",
                 "CREATE TABLE IF NOT EXISTS `pm_file` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n" +
                         "  `project_id` bigint NOT NULL,\n  `file_name` varchar(200) DEFAULT '',\n  `file_url` varchar(500) DEFAULT '',\n" +
                         "  `file_category` varchar(20) DEFAULT 'other' COMMENT 'survey/requirement/design/develop/test/release/ops/other',\n" +

@@ -19,6 +19,8 @@ public class PmUser extends BaseEntity {
 
     private String username;
     private String password;
+    /** 关联的统一账号 sys_user.id */
+    private Long sysUserId;
     private String realName;
     private Long deptId;
     /** 角色: admin管理员/owner项目集负责人/product产品经理/manager项目经理/dev研发/tester测试 */

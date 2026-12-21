@@ -10,6 +10,7 @@ import com.aladdin.system.entity.SysMenu;
 import com.aladdin.system.entity.SysResource;
 import com.aladdin.system.service.SysMenuService;
 import com.aladdin.system.service.SysResourceService;
+import com.aladdin.system.service.SysUserAppService;
 import com.aladdin.system.pm.controller.PmMenuProvider;
 import com.aladdin.system.edu.controller.EduMenuProvider;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -35,12 +36,15 @@ public class SysMenuController {
     private final SysMenuService sysMenuService;
     private final PmMenuProvider pmMenuProvider;
     private final EduMenuProvider eduMenuProvider;
+    private final SysUserAppService sysUserAppService;
 
     public SysMenuController(SysResourceService sysResourceService, SysMenuService sysMenuService,
-                             PmMenuProvider pmMenuProvider, EduMenuProvider eduMenuProvider) {
+                             PmMenuProvider pmMenuProvider, SysUserAppService sysUserAppService,
+                             EduMenuProvider eduMenuProvider) {
         this.sysResourceService = sysResourceService;
         this.sysMenuService = sysMenuService;
         this.pmMenuProvider = pmMenuProvider;
+        this.sysUserAppService = sysUserAppService;
         this.eduMenuProvider = eduMenuProvider;
     }
 
@@ -59,8 +63,14 @@ public class SysMenuController {
         if (EduMenuProvider.isEduUser(userId)) {
             return R.ok(eduMenuProvider.getRoutes(userId));
         }
-        // pm用户(pm_user id>=200000)：按角色返回/app/pm菜单子集
-        if (PmMenuProvider.isPmUser(userId)) {
+        String userType = LoginService.getCurrentUserType();
+        // 传信纸船用户属于应用终端用户，不展示后台管理菜单
+        if ("biz".equals(userType)) {
+            return R.ok(Collections.emptyList());
+        }
+        // pm用户：按角色返回/app/pm菜单子集。
+        // 仅依据 Token 中的 userType 判断身份，禁止再用用户ID区间推断，避免系统用户ID增长后误判。
+        if ("pm".equals(userType)) {
             return R.ok(pmMenuProvider.getRoutes(userId));
         }
         List<SysResource> resources = sysResourceService.getResourcesByUserId(userId);
@@ -72,6 +82,14 @@ public class SysMenuController {
         List<SysResource> menuResources = flat.stream()
                 .filter(r -> "M".equals(r.getResourceType()))
                 .collect(Collectors.toList());
+        // 按应用服务授权过滤：未开通的应用(/app/{appCode})不展示；超级管理员不受限
+        if (!LoginService.hasAuthority("ROLE_admin")) {
+            java.util.Set<String> granted = sysUserAppService.getAppCodes(LoginService.getCurrentSysUserId());
+            menuResources.removeIf(r -> {
+                String appCode = appCodeOfPath(r.getPath());
+                return appCode != null && !granted.contains(appCode);
+            });
+        }
         // 数据库无菜单数据时，返回默认菜单(从sys_menu表查询，不受角色权限影响)
         if (menuResources.isEmpty()) {
             return R.ok(sysMenuService.getDefaultMenuRoutes());
@@ -155,6 +173,19 @@ public class SysMenuController {
     @OpLog(value = "删除菜单", type = "menu")
     public R<Void> remove(@PathVariable Long id) {
         return sysMenuService.removeById(id) ? R.ok() : R.fail();
+    }
+
+    /**
+     * 从菜单路径解析所属应用编码(/app/paper_boat/user -> paper_boat)
+     */
+    private String appCodeOfPath(String path) {
+        if (path == null || !path.startsWith("/app/")) {
+            return null;
+        }
+        String rest = path.substring("/app/".length());
+        int index = rest.indexOf('/');
+        String code = index < 0 ? rest : rest.substring(0, index);
+        return code.isEmpty() ? null : code;
     }
 
     /**

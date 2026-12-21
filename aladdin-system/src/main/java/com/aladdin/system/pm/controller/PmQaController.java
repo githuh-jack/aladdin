@@ -9,6 +9,8 @@ import com.aladdin.system.pm.dao.PmCaseDao;
 import com.aladdin.system.pm.dao.PmCommitDao;
 import com.aladdin.system.pm.dao.PmModuleDao;
 import com.aladdin.system.pm.dao.PmProductDao;
+import com.aladdin.system.pm.dao.PmReleaseDao;
+import com.aladdin.system.pm.dao.PmStoryDao;
 import com.aladdin.system.pm.dao.PmTaskDao;
 import com.aladdin.system.pm.dao.PmUserDao;
 import com.aladdin.system.pm.entity.PmBug;
@@ -16,11 +18,15 @@ import com.aladdin.system.pm.entity.PmCase;
 import com.aladdin.system.pm.entity.PmCommit;
 import com.aladdin.system.pm.entity.PmModule;
 import com.aladdin.system.pm.entity.PmProduct;
+import com.aladdin.system.pm.entity.PmRelease;
+import com.aladdin.system.pm.entity.PmStory;
 import com.aladdin.system.pm.entity.PmTask;
 import com.aladdin.system.pm.entity.PmUser;
+import com.aladdin.system.pm.service.PmLifecycleService;
 import com.mybatisflex.core.paginate.Page;
 import com.mybatisflex.core.query.QueryColumn;
 import com.mybatisflex.core.query.QueryWrapper;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
@@ -40,6 +46,7 @@ import static com.aladdin.system.pm.entity.table.PmCommitTableDef.PM_COMMIT;
  * @author cles
  * @date 2026/11/02
  */
+@PreAuthorize("@pmAuthHelper.canAccess()")
 @RestController
 @RequestMapping("/pm")
 public class PmQaController {
@@ -51,11 +58,15 @@ public class PmQaController {
     private final PmModuleDao pmModuleDao;
     private final PmTaskDao pmTaskDao;
     private final PmUserDao pmUserDao;
+    private final PmStoryDao pmStoryDao;
+    private final PmReleaseDao pmReleaseDao;
+    private final PmLifecycleService lifecycleService;
     private final PmAuthHelper auth;
 
     public PmQaController(PmCaseDao pmCaseDao, PmBugDao pmBugDao, PmCommitDao pmCommitDao,
                           PmProductDao pmProductDao, PmModuleDao pmModuleDao, PmTaskDao pmTaskDao,
-                          PmUserDao pmUserDao, PmAuthHelper auth) {
+                          PmUserDao pmUserDao, PmStoryDao pmStoryDao, PmReleaseDao pmReleaseDao,
+                          PmLifecycleService lifecycleService, PmAuthHelper auth) {
         this.pmCaseDao = pmCaseDao;
         this.pmBugDao = pmBugDao;
         this.pmCommitDao = pmCommitDao;
@@ -63,6 +74,9 @@ public class PmQaController {
         this.pmModuleDao = pmModuleDao;
         this.pmTaskDao = pmTaskDao;
         this.pmUserDao = pmUserDao;
+        this.pmStoryDao = pmStoryDao;
+        this.pmReleaseDao = pmReleaseDao;
+        this.lifecycleService = lifecycleService;
         this.auth = auth;
     }
 
@@ -102,13 +116,23 @@ public class PmQaController {
         if (pmCase.getLastResult() == null) {
             pmCase.setLastResult("none");
         }
-        return pmCaseDao.insert(pmCase) > 0 ? R.ok() : R.fail();
+        boolean ok = pmCaseDao.insert(pmCase) > 0;
+        if (ok) {
+            lifecycleService.log("case", pmCase.getId(), "create", auth.currentPmUserId(),
+                    null, null, "创建用例");
+        }
+        return ok ? R.ok() : R.fail();
     }
 
     @PostMapping("/case/edit")
     public R<Void> editCase(@RequestBody PmCase pmCase) {
         auth.requireRole("tester");
-        return pmCaseDao.update(pmCase) > 0 ? R.ok() : R.fail();
+        boolean ok = pmCaseDao.update(pmCase) > 0;
+        if (ok) {
+            lifecycleService.log("case", pmCase.getId(), "edit", auth.currentPmUserId(),
+                    null, null, "编辑用例信息");
+        }
+        return ok ? R.ok() : R.fail();
     }
 
     /** 执行用例: pass/fail/blocked */
@@ -123,7 +147,16 @@ public class PmQaController {
         update.setLastResult(result);
         update.setExecutedBy(auth.currentPmUserId());
         update.setExecutedTime(LocalDateTime.now());
-        return pmCaseDao.update(update) > 0 ? R.ok() : R.fail();
+        boolean ok = pmCaseDao.update(update) > 0;
+        if (ok) {
+            String label = switch (result) {
+                case "pass" -> "执行通过";
+                case "fail" -> "执行失败";
+                default -> "执行阻塞";
+            };
+            lifecycleService.log("case", id, "execute", auth.currentPmUserId(), null, null, label);
+        }
+        return ok ? R.ok() : R.fail();
     }
 
     @PostMapping("/case/remove/{id}")
@@ -176,7 +209,12 @@ public class PmQaController {
         bug.setSys005(1);
         bug.setStatus("active");
         bug.setOpenedBy(auth.currentPmUserId());
-        return pmBugDao.insert(bug) > 0 ? R.ok() : R.fail();
+        boolean ok = pmBugDao.insert(bug) > 0;
+        if (ok) {
+            lifecycleService.log("bug", bug.getId(), "create", auth.currentPmUserId(),
+                    bug.getAssignedTo(), null, "提交缺陷");
+        }
+        return ok ? R.ok() : R.fail();
     }
 
     /** 领取Bug(研发认领未指派的缺陷) */
@@ -194,14 +232,22 @@ public class PmQaController {
         update.setId(id);
         update.setAssignedTo(auth.currentPmUserId());
         update.setRemark(remark);
-        return pmBugDao.update(update) > 0 ? R.ok() : R.fail();
+        boolean ok = pmBugDao.update(update) > 0;
+        if (ok) {
+            lifecycleService.log("bug", id, "claim", bug.getAssignedTo(), auth.currentPmUserId(),
+                    null, remark == null || remark.isEmpty() ? "领取缺陷" : remark);
+        }
+        return ok ? R.ok() : R.fail();
     }
 
-    /** 转发Bug给他人(附带说明，非必填) */
+    /** 转发Bug给他人(必须填写转交说明) */
     @PostMapping("/bug/forward/{id}")
     public R<Void> forwardBug(@PathVariable Long id, @RequestParam Long toUserId,
                               @RequestParam(required = false) String remark) {
         auth.requireRole("dev", "tester", "manager");
+        if (remark == null || remark.isBlank()) {
+            return R.fail(GlobalErrorCode.BAD_REQUEST.getCode(), "请填写转交备注");
+        }
         PmBug bug = pmBugDao.selectOneById(id);
         if (bug == null) {
             return R.fail(GlobalErrorCode.DATA_NOT_FOUND);
@@ -210,13 +256,23 @@ public class PmQaController {
         update.setId(id);
         update.setAssignedTo(toUserId);
         update.setRemark(remark);
-        return pmBugDao.update(update) > 0 ? R.ok() : R.fail();
+        boolean ok = pmBugDao.update(update) > 0;
+        if (ok) {
+            lifecycleService.log("bug", id, "forward", bug.getAssignedTo(), toUserId,
+                    null, remark);
+        }
+        return ok ? R.ok() : R.fail();
     }
 
     @PostMapping("/bug/edit")
     public R<Void> editBug(@RequestBody PmBug bug) {
         auth.requireRole("tester", "dev");
-        return pmBugDao.update(bug) > 0 ? R.ok() : R.fail();
+        boolean ok = pmBugDao.update(bug) > 0;
+        if (ok) {
+            lifecycleService.log("bug", bug.getId(), "edit", auth.currentPmUserId(),
+                    null, null, "编辑缺陷信息");
+        }
+        return ok ? R.ok() : R.fail();
     }
 
     /** 解决Bug(研发): fixed/bydesign/notrepro/duplicate，状态置resolved，可附解决说明 */
@@ -233,32 +289,66 @@ public class PmQaController {
         update.setResolveRemark(remark);
         update.setStatus("resolved");
         update.setResolvedBy(auth.currentPmUserId());
-        return pmBugDao.update(update) > 0 ? R.ok() : R.fail();
+        boolean ok = pmBugDao.update(update) > 0;
+        if (ok) {
+            String label = switch (resolution) {
+                case "fixed" -> "已修复";
+                case "bydesign" -> "设计如此";
+                case "notrepro" -> "无法复现";
+                default -> "重复缺陷";
+            };
+            lifecycleService.log("bug", id, "resolve", auth.currentPmUserId(), null, null,
+                    "解决缺陷：" + label + (remark == null || remark.isEmpty() ? "" : "，" + remark));
+        }
+        return ok ? R.ok() : R.fail();
     }
 
-    /** 验证Bug(测试): 验证通过关闭，验证不通过重新激活 */
+    /** 验证Bug(测试): 验证通过关闭(必须填写验证备注)，验证不通过重新激活 */
     @PostMapping("/bug/verify/{id}")
-    public R<Void> verifyBug(@PathVariable Long id, @RequestParam boolean pass) {
+    public R<Void> verifyBug(@PathVariable Long id, @RequestParam boolean pass,
+                             @RequestParam(required = false) String remark) {
         auth.requireRole("tester");
+        if (pass && (remark == null || remark.isBlank())) {
+            return R.fail(GlobalErrorCode.BAD_REQUEST.getCode(), "请填写验证备注");
+        }
         PmBug update = new PmBug();
         update.setId(id);
         if (pass) {
             update.setStatus("closed");
+            update.setRemark(remark);
         } else {
             update.setStatus("active");
             update.setResolution(null);
         }
-        return pmBugDao.update(update) > 0 ? R.ok() : R.fail();
+        boolean ok = pmBugDao.update(update) > 0;
+        if (ok) {
+            String suffix = remark == null || remark.isBlank() ? "" : "：" + remark;
+            lifecycleService.log("bug", id, "verify", auth.currentPmUserId(), null, null,
+                    pass ? "验证通过，缺陷关闭" + suffix : "验证不通过，重新激活" + suffix);
+        }
+        return ok ? R.ok() : R.fail();
     }
 
-    /** 关闭Bug(测试) */
+    /** 关闭Bug(测试，必须填写关闭备注) */
     @PostMapping("/bug/close/{id}")
-    public R<Void> closeBug(@PathVariable Long id) {
+    public R<Void> closeBug(@PathVariable Long id, @RequestParam(required = false) String remark) {
         auth.requireRole("tester");
+        if (remark == null || remark.isBlank()) {
+            return R.fail(GlobalErrorCode.BAD_REQUEST.getCode(), "请填写关闭备注");
+        }
+        PmBug bug = pmBugDao.selectOneById(id);
+        if (bug == null) {
+            return R.fail(GlobalErrorCode.DATA_NOT_FOUND);
+        }
         PmBug update = new PmBug();
         update.setId(id);
         update.setStatus("closed");
-        return pmBugDao.update(update) > 0 ? R.ok() : R.fail();
+        update.setRemark(remark);
+        boolean ok = pmBugDao.update(update) > 0;
+        if (ok) {
+            lifecycleService.log("bug", id, "close", auth.currentPmUserId(), null, null, remark);
+        }
+        return ok ? R.ok() : R.fail();
     }
 
     @PostMapping("/bug/remove/{id}")
@@ -308,7 +398,7 @@ public class PmQaController {
 
     private Map<Long, PmUser> loadUserMap(List<Long> ids) {
         if (ids == null || ids.isEmpty()) {
-            return Map.of();
+            return new HashMap<>();
         }
         return pmUserDao.selectListByIds(ids.stream().distinct().collect(Collectors.toList()))
                 .stream().collect(Collectors.toMap(PmUser::getId, u -> u, (a, b) -> a));
@@ -330,10 +420,16 @@ public class PmQaController {
                 .collect(Collectors.toMap(PmModule::getId, PmModule::getName, (a, b) -> a));
         Map<Long, PmUser> userMap = loadUserMap(cases.stream()
                 .map(PmCase::getExecutedBy).filter(Objects::nonNull).collect(Collectors.toList()));
+        List<Long> caseStoryIds = cases.stream()
+                .map(PmCase::getStoryId).filter(Objects::nonNull).distinct().collect(Collectors.toList());
+        Map<Long, String> storyMap = caseStoryIds.isEmpty() ? new HashMap<>()
+                : pmStoryDao.selectListByIds(caseStoryIds).stream()
+                .collect(Collectors.toMap(PmStory::getId, PmStory::getTitle, (a, b) -> a));
         cases.forEach(c -> {
             c.setProductName(productMap.get(c.getProductId()));
             c.setModuleName(moduleMap.get(c.getModuleId()));
-            PmUser u = userMap.get(c.getExecutedBy());
+            c.setStoryTitle(storyMap.get(c.getStoryId()));
+            PmUser u = c.getExecutedBy() == null ? null : userMap.get(c.getExecutedBy());
             c.setExecutedByName(u == null ? "" : u.getRealName());
         });
     }
@@ -350,11 +446,24 @@ public class PmQaController {
         Map<Long, PmUser> userMap = loadUserMap(bugs.stream().flatMap(b -> java.util.stream.Stream.of(
                 b.getOpenedBy(), b.getAssignedTo(), b.getResolvedBy()))
                 .filter(Objects::nonNull).collect(Collectors.toList()));
+        List<Long> storyIds = bugs.stream()
+                .map(PmBug::getStoryId).filter(Objects::nonNull).distinct().collect(Collectors.toList());
+        List<Long> releaseIds = bugs.stream()
+                .map(PmBug::getReleaseId).filter(Objects::nonNull).distinct().collect(Collectors.toList());
+        Map<Long, String> storyMap = storyIds.isEmpty() ? new HashMap<>()
+                : pmStoryDao.selectListByIds(storyIds).stream()
+                .collect(Collectors.toMap(PmStory::getId, PmStory::getTitle, (a, b) -> a));
+        Map<Long, String> releaseMap = releaseIds.isEmpty() ? new HashMap<>()
+                : pmReleaseDao.selectListByIds(releaseIds).stream()
+                .collect(Collectors.toMap(PmRelease::getId, r -> r.getName() == null ? "" : r.getName(),
+                        (a, b) -> a));
         bugs.forEach(b -> {
             b.setProductName(productMap.get(b.getProductId()));
-            PmUser opened = userMap.get(b.getOpenedBy());
-            PmUser assigned = userMap.get(b.getAssignedTo());
-            PmUser resolved = userMap.get(b.getResolvedBy());
+            b.setStoryTitle(storyMap.get(b.getStoryId()));
+            b.setReleaseName(releaseMap.get(b.getReleaseId()));
+            PmUser opened = b.getOpenedBy() == null ? null : userMap.get(b.getOpenedBy());
+            PmUser assigned = b.getAssignedTo() == null ? null : userMap.get(b.getAssignedTo());
+            PmUser resolved = b.getResolvedBy() == null ? null : userMap.get(b.getResolvedBy());
             b.setOpenedByName(opened == null ? "" : opened.getRealName());
             b.setAssignedToName(assigned == null ? "" : assigned.getRealName());
             b.setResolvedByName(resolved == null ? "" : resolved.getRealName());
@@ -373,7 +482,7 @@ public class PmQaController {
                 : pmTaskDao.selectListByIds(taskIds).stream()
                 .collect(Collectors.toMap(PmTask::getId, PmTask::getName, (a, b) -> a));
         commits.forEach(c -> {
-            PmUser u = userMap.get(c.getUserId());
+            PmUser u = c.getUserId() == null ? null : userMap.get(c.getUserId());
             c.setUserName(u == null ? "" : u.getRealName());
             c.setTaskName(taskMap.get(c.getTaskId()));
         });

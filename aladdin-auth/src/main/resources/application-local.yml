@@ -5,5 +5,8 @@ spring:
         enabled: false
 
 aladdin:
+  security:
+    # 仅本地开发：允许 admin/000000 免密登录、默认密码与演示数据初始化
+    dev-mode: true
   db:
     enabled: true

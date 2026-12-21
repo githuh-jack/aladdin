@@ -23,7 +23,15 @@ public class PageQuery implements Serializable {
 
     private String sortInfo;
 
+    /** 分页大小上限，防止单次查询过大 */
+    public int getLimit() {
+        if (limit <= 0) {
+            return 20;
+        }
+        return Math.min(limit, 200);
+    }
+
     public int getOffset() {
-        return (page - 1) * limit;
+        return (Math.max(page, 1) - 1) * getLimit();
     }
 }

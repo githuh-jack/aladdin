@@ -4,6 +4,8 @@ import com.aladdin.common.core.domain.PageQuery;
 import com.aladdin.common.core.domain.PageResult;
 import com.aladdin.common.core.domain.R;
 import com.aladdin.common.core.exception.GlobalErrorCode;
+import com.aladdin.system.pm.dao.PmBugDao;
+import com.aladdin.system.pm.dao.PmCaseDao;
 import com.aladdin.system.pm.dao.PmModuleDao;
 import com.aladdin.system.pm.dao.PmPlanDao;
 import com.aladdin.system.pm.dao.PmProductDao;
@@ -11,8 +13,10 @@ import com.aladdin.system.pm.dao.PmProgramDao;
 import com.aladdin.system.pm.dao.PmReleaseDao;
 import com.aladdin.system.pm.dao.PmStoryDao;
 import com.aladdin.system.pm.entity.*;
+import com.aladdin.system.pm.service.PmLifecycleService;
 import com.mybatisflex.core.paginate.Page;
 import com.mybatisflex.core.query.QueryWrapper;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
@@ -36,6 +40,7 @@ import static com.aladdin.system.pm.entity.table.PmStoryTableDef.PM_STORY;
  * @author cles
  * @date 2026/11/02
  */
+@PreAuthorize("@pmAuthHelper.canAccess()")
 @RestController
 @RequestMapping("/pm")
 public class PmProductController {
@@ -46,17 +51,24 @@ public class PmProductController {
     private final PmStoryDao pmStoryDao;
     private final PmReleaseDao pmReleaseDao;
     private final PmProgramDao pmProgramDao;
+    private final PmBugDao pmBugDao;
+    private final PmCaseDao pmCaseDao;
+    private final PmLifecycleService lifecycleService;
     private final PmAuthHelper auth;
 
     public PmProductController(PmProductDao pmProductDao, PmModuleDao pmModuleDao, PmPlanDao pmPlanDao,
                                PmStoryDao pmStoryDao, PmReleaseDao pmReleaseDao, PmProgramDao pmProgramDao,
-                               PmAuthHelper auth) {
+                               PmBugDao pmBugDao, PmCaseDao pmCaseDao,
+                               PmLifecycleService lifecycleService, PmAuthHelper auth) {
         this.pmProductDao = pmProductDao;
         this.pmModuleDao = pmModuleDao;
         this.pmPlanDao = pmPlanDao;
         this.pmStoryDao = pmStoryDao;
         this.pmReleaseDao = pmReleaseDao;
         this.pmProgramDao = pmProgramDao;
+        this.pmBugDao = pmBugDao;
+        this.pmCaseDao = pmCaseDao;
+        this.lifecycleService = lifecycleService;
         this.auth = auth;
     }
 
@@ -88,6 +100,50 @@ public class PmProductController {
         }
         wrapper.orderBy(PM_PRODUCT.ID, true);
         return R.ok(pmProductDao.selectListByQuery(wrapper));
+    }
+
+    /** 产品详情：模块、计划、需求、发布及缺陷/用例数量 */
+    @GetMapping("/product/{id}")
+    public R<Map<String, Object>> productDetail(@PathVariable Long id) {
+        PmProduct product = pmProductDao.selectOneById(id);
+        if (product == null) {
+            return R.fail(GlobalErrorCode.DATA_NOT_FOUND);
+        }
+        fillProductDisplay(List.of(product));
+        List<PmModule> modules = pmModuleDao.selectListByQuery(QueryWrapper.create()
+                .where(PM_MODULE.PRODUCT_ID.eq(id)).orderBy(PM_MODULE.SORT, true));
+        List<PmPlan> plans = pmPlanDao.selectListByQuery(QueryWrapper.create()
+                .where(PM_PLAN.PRODUCT_ID.eq(id)).orderBy(PM_PLAN.ID, false));
+        List<PmStory> stories = pmStoryDao.selectListByQuery(QueryWrapper.create()
+                .where(PM_STORY.PRODUCT_ID.eq(id)).orderBy(PM_STORY.ID, false));
+        fillStories(stories);
+        List<PmRelease> releases = pmReleaseDao.selectListByQuery(QueryWrapper.create()
+                .where(PM_RELEASE.PRODUCT_ID.eq(id)).orderBy(PM_RELEASE.ID, false));
+        Map<Long, String> releaseMap = releases.stream().collect(Collectors.toMap(
+                PmRelease::getId, r -> r.getName() == null ? "" : r.getName(), (a, b) -> a));
+        stories.forEach(s -> s.setReleaseName(releaseMap.get(s.getReleaseId())));
+        releases.forEach(r -> {
+            r.setProductName(product.getName());
+            r.setStoryCount((int) stories.stream()
+                    .filter(s -> r.getId().equals(s.getReleaseId())).count());
+            Long bugCount = pmBugDao.selectCountByQuery(QueryWrapper.create()
+                    .where(com.aladdin.system.pm.entity.table.PmBugTableDef.PM_BUG.RELEASE_ID.eq(r.getId())));
+            r.setBugCount(bugCount == null ? 0 : bugCount.intValue());
+        });
+        long bugCount = pmBugDao.selectCountByQuery(QueryWrapper.create()
+                .where(com.aladdin.system.pm.entity.table.PmBugTableDef.PM_BUG.PRODUCT_ID.eq(id)));
+        long caseCount = pmCaseDao.selectCountByQuery(QueryWrapper.create()
+                .where(com.aladdin.system.pm.entity.table.PmCaseTableDef.PM_CASE.PRODUCT_ID.eq(id)));
+        Map<String, Object> data = new HashMap<>();
+        data.put("product", product);
+        data.put("modules", modules);
+        data.put("plans", plans);
+        data.put("stories", stories);
+        data.put("releases", releases);
+        data.put("storyCount", stories.size());
+        data.put("bugCount", bugCount);
+        data.put("caseCount", caseCount);
+        return R.ok(data);
     }
 
     @PostMapping("/product")
@@ -241,13 +297,23 @@ public class PmProductController {
         }
         story.setSys001(LocalDateTime.now());
         story.setSys005(1);
-        return pmStoryDao.insert(story) > 0 ? R.ok() : R.fail();
+        boolean ok = pmStoryDao.insert(story) > 0;
+        if (ok) {
+            lifecycleService.log("story", story.getId(), "create", auth.currentPmUserId(),
+                    null, null, "创建需求");
+        }
+        return ok ? R.ok() : R.fail();
     }
 
     @PostMapping("/story/edit")
     public R<Void> editStory(@RequestBody PmStory story) {
         auth.requireRole("product");
-        return pmStoryDao.update(story) > 0 ? R.ok() : R.fail();
+        boolean ok = pmStoryDao.update(story) > 0;
+        if (ok) {
+            lifecycleService.log("story", story.getId(), "edit", auth.currentPmUserId(),
+                    null, null, "编辑需求信息");
+        }
+        return ok ? R.ok() : R.fail();
     }
 
     /** 需求状态变更: active激活 closed关闭(需关闭原因) */
@@ -262,7 +328,17 @@ public class PmProductController {
         update.setId(id);
         update.setStatus(body.getStatus());
         update.setClosedReason(body.getClosedReason());
-        return pmStoryDao.update(update) > 0 ? R.ok() : R.fail();
+        boolean ok = pmStoryDao.update(update) > 0;
+        if (ok) {
+            String action = "close".equals(body.getStatus()) ? "close"
+                    : "active".equals(body.getStatus()) ? "activate" : "reopen";
+            String label = "close".equals(body.getStatus())
+                    ? "关闭需求" + (body.getClosedReason() == null || body.getClosedReason().isEmpty()
+                    ? "" : "：" + body.getClosedReason())
+                    : "active".equals(body.getStatus()) ? "激活需求" : "需求转为草稿";
+            lifecycleService.log("story", id, action, auth.currentPmUserId(), null, null, label);
+        }
+        return ok ? R.ok() : R.fail();
     }
 
     @PostMapping("/story/remove/{id}")
@@ -287,6 +363,14 @@ public class PmProductController {
                     .stream().collect(Collectors.toMap(PmProduct::getId, PmProduct::getName, (a, b) -> a));
             list.forEach(r -> r.setProductName(nameMap.get(r.getProductId())));
         }
+        list.forEach(r -> {
+            Long storyCount = pmStoryDao.selectCountByQuery(QueryWrapper.create()
+                    .where(PM_STORY.RELEASE_ID.eq(r.getId())));
+            Long bugCount = pmBugDao.selectCountByQuery(QueryWrapper.create()
+                    .where(com.aladdin.system.pm.entity.table.PmBugTableDef.PM_BUG.RELEASE_ID.eq(r.getId())));
+            r.setStoryCount(storyCount == null ? 0 : storyCount.intValue());
+            r.setBugCount(bugCount == null ? 0 : bugCount.intValue());
+        });
         return R.ok(list);
     }
 
@@ -338,6 +422,8 @@ public class PmProductController {
                 .map(PmStory::getModuleId).filter(Objects::nonNull).distinct().collect(Collectors.toList());
         List<Long> planIds = stories.stream()
                 .map(PmStory::getPlanId).filter(Objects::nonNull).distinct().collect(Collectors.toList());
+        List<Long> releaseIds = stories.stream()
+                .map(PmStory::getReleaseId).filter(Objects::nonNull).distinct().collect(Collectors.toList());
         Map<Long, String> productMap = productIds.isEmpty() ? new HashMap<>()
                 : pmProductDao.selectListByIds(productIds).stream()
                 .collect(Collectors.toMap(PmProduct::getId, PmProduct::getName, (a, b) -> a));
@@ -347,10 +433,15 @@ public class PmProductController {
         Map<Long, String> planMap = planIds.isEmpty() ? new HashMap<>()
                 : pmPlanDao.selectListByIds(planIds).stream()
                 .collect(Collectors.toMap(PmPlan::getId, PmPlan::getTitle, (a, b) -> a));
+        Map<Long, String> releaseMap = releaseIds.isEmpty() ? new HashMap<>()
+                : pmReleaseDao.selectListByIds(releaseIds).stream()
+                .collect(Collectors.toMap(PmRelease::getId, r -> r.getName() == null ? "" : r.getName(),
+                        (a, b) -> a));
         stories.forEach(s -> {
             s.setProductName(productMap.get(s.getProductId()));
             s.setModuleName(moduleMap.get(s.getModuleId()));
             s.setPlanTitle(planMap.get(s.getPlanId()));
+            s.setReleaseName(releaseMap.get(s.getReleaseId()));
         });
     }
 }

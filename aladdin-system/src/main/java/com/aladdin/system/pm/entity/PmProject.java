@@ -28,6 +28,8 @@ public class PmProject extends BaseEntity {
     private String description;
     /** 预算(元) */
     private BigDecimal budget;
+    /** 预计工时(小时) */
+    private BigDecimal estimateHours;
     @JsonFormat(pattern = "yyyy-MM-dd")
     private LocalDate startDate;
     @JsonFormat(pattern = "yyyy-MM-dd")

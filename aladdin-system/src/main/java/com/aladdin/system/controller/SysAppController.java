@@ -4,8 +4,11 @@ import com.aladdin.common.core.domain.PageQuery;
 import com.aladdin.common.core.domain.PageResult;
 import com.aladdin.common.core.domain.R;
 import com.aladdin.common.core.annotation.OpLog;
+import com.aladdin.common.core.exception.GlobalErrorCode;
+import com.aladdin.common.security.service.LoginService;
 import com.aladdin.system.entity.SysApp;
 import com.aladdin.system.service.SysAppService;
+import com.aladdin.system.service.SysUserAppService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,6 +31,24 @@ public class SysAppController {
 
     @Autowired
     private SysAppService sysAppService;
+
+    @Autowired
+    private SysUserAppService sysUserAppService;
+
+    /**
+     * 当前用户可查看的应用(后台管理人员需开通对应应用服务)
+     * 超级管理员返回全部启用应用
+     */
+    @GetMapping("/my")
+    public R<java.util.List<SysApp>> myApps() {
+        Long sysUserId = LoginService.getCurrentSysUserId();
+        if (sysUserId == null) {
+            return R.fail(GlobalErrorCode.UNAUTHORIZED);
+        }
+        java.util.Collection<String> codes = LoginService.hasAuthority("ROLE_admin")
+                ? null : sysUserAppService.getAppCodes(sysUserId);
+        return R.ok(sysAppService.listEnabledApps(codes));
+    }
 
     /**
      * 分页查询应用列表

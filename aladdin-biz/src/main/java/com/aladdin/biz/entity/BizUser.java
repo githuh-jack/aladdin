@@ -45,4 +45,6 @@ public class BizUser extends BaseEntity {
     /** 状态 1正常 0禁用 */
     private Integer status;
     private Long appId;
+    /** 统一账号 sys_user.id */
+    private Long sysUserId;
 }

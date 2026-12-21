@@ -290,6 +290,50 @@ CREATE TABLE IF NOT EXISTS `sys_user_role` (
   KEY `idx_user_id` (`user_id`),
   KEY `idx_role_id` (`role_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- 琛細用户应用服务授权(sys_user_app)
+CREATE TABLE IF NOT EXISTS `sys_user_app` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `user_id` bigint(20) NOT NULL COMMENT 'sys_user.id',
+  `app_code` varchar(50) NOT NULL COMMENT '应用编码(sys_app.app_code)',
+  `status` int(11) DEFAULT '1' COMMENT '状态 1开通 0关闭',
+  `sys001` datetime DEFAULT NULL,
+  `sys002` datetime DEFAULT NULL,
+  `sys003` bigint(20) DEFAULT NULL,
+  `sys004` bigint(20) DEFAULT NULL,
+  `sys005` int(11) DEFAULT '1',
+  `sys006` varchar(64) DEFAULT '',
+  `sys007` varchar(64) DEFAULT '',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_user_app` (`user_id`, `app_code`),
+  KEY `idx_app_code` (`app_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户应用服务授权表';
+
+-- 琛細文件元数据(sys_file，删除为逻辑删除)
+CREATE TABLE IF NOT EXISTS `sys_file` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `original_name` varchar(255) DEFAULT '' COMMENT '原始文件名',
+  `file_name` varchar(255) DEFAULT '' COMMENT '存储文件名',
+  `relative_path` varchar(500) NOT NULL COMMENT '相对路径(逻辑删除/物理清理依据)',
+  `absolute_path` varchar(1000) DEFAULT '' COMMENT '访问地址',
+  `file_size` bigint(20) DEFAULT '0' COMMENT '文件大小(字节)',
+  `extension` varchar(32) DEFAULT '' COMMENT '扩展名',
+  `content_type` varchar(128) DEFAULT '' COMMENT 'MIME类型',
+  `storage_type` varchar(20) DEFAULT 'local' COMMENT '存储类型 local/minio',
+  `uploader_id` bigint(20) DEFAULT NULL COMMENT '上传人ID',
+  `uploader_name` varchar(64) DEFAULT '' COMMENT '上传人',
+  `status` int(11) DEFAULT '1' COMMENT '状态 1正常 0已逻辑删除 -1已物理清理',
+  `sys001` datetime DEFAULT NULL,
+  `sys002` datetime DEFAULT NULL,
+  `sys003` bigint(20) DEFAULT NULL,
+  `sys004` bigint(20) DEFAULT NULL,
+  `sys005` int(11) DEFAULT '1',
+  `sys006` varchar(64) DEFAULT '',
+  `sys007` varchar(64) DEFAULT '',
+  PRIMARY KEY (`id`),
+  KEY `idx_relative_path` (`relative_path`(191)),
+  KEY `idx_uploader_id` (`uploader_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='文件元数据表(逻辑删除)';
 -- ================================================================
 -- 绗簩閮ㄥ垎锛氫笟鍔¤〃(biz_)
 -- ================================================================
@@ -758,6 +802,7 @@ CREATE TABLE IF NOT EXISTS `biz_user` (
   `confine_start` datetime DEFAULT NULL COMMENT '禁闭起算时间(领取/查看处罚通知邮件时写入)',
   `status` int(11) DEFAULT '1',
   `app_id` bigint(20) DEFAULT NULL COMMENT '所属应用ID',
+  `sys_user_id` bigint(20) DEFAULT NULL COMMENT '统一账号sys_user.id',
   `sys001` datetime DEFAULT NULL,
   `sys002` datetime DEFAULT NULL,
   `sys003` bigint(20) DEFAULT NULL,
@@ -1209,6 +1254,7 @@ CREATE TABLE IF NOT EXISTS `pm_user` (
   `username` varchar(50) NOT NULL,
   `password` varchar(100) NOT NULL,
   `real_name` varchar(50) DEFAULT '',
+  `sys_user_id` bigint DEFAULT NULL COMMENT '统一账号sys_user.id',
   `dept_id` bigint DEFAULT NULL,
   `role` varchar(20) DEFAULT 'dev' COMMENT 'admin/owner/product/manager/dev/tester',
   `email` varchar(50) DEFAULT '',
@@ -1612,3 +1658,112 @@ CREATE TABLE IF NOT EXISTS `pm_file` (
   `sys007` varchar(64) DEFAULT '',
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PM项目文件';
+
+CREATE TABLE IF NOT EXISTS `biz_gold_price` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `trade_date` date NOT NULL COMMENT '交易日',
+  `open_price` decimal(12,2) DEFAULT NULL COMMENT '开盘价',
+  `close_price` decimal(12,2) DEFAULT NULL COMMENT '收盘价/成交价',
+  `low_price` decimal(12,2) DEFAULT NULL COMMENT '最低价',
+  `high_price` decimal(12,2) DEFAULT NULL COMMENT '最高价',
+  `source` varchar(32) DEFAULT '' COMMENT '数据来源',
+  `sys001` datetime DEFAULT NULL,
+  `sys002` datetime DEFAULT NULL,
+  `sys003` bigint DEFAULT NULL,
+  `sys004` bigint DEFAULT NULL,
+  `sys005` int DEFAULT 1,
+  `sys006` varchar(64) DEFAULT '',
+  `sys007` varchar(64) DEFAULT '',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_trade_date` (`trade_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='黄金Au99.99日行情';
+
+CREATE TABLE IF NOT EXISTS `biz_gold_setting` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `user_id` bigint NOT NULL,
+  `buy_mode` varchar(8) DEFAULT 'GRAM' COMMENT 'GRAM=按克数, UNIT=按份数',
+  `unit_amount` decimal(18,2) DEFAULT '50.00' COMMENT '每份金额(元)',
+  `gram_amount` decimal(18,4) DEFAULT '0.0500' COMMENT '每次买入克数',
+  `daily_amount` decimal(18,2) DEFAULT '50.00' COMMENT '每交易日投入金额',
+  `start_date` date DEFAULT NULL COMMENT '开始投资日期',
+  `initial_capital` decimal(18,2) DEFAULT '0.00' COMMENT '初始本金',
+  `fee_rate` decimal(12,8) DEFAULT '0.00000000' COMMENT '手续费率',
+  `expected_annual_rate` decimal(12,8) DEFAULT '0.08000000' COMMENT '预期年化收益率',
+  `horizon_days` int DEFAULT 365 COMMENT '预测持有天数',
+  `auto_deposit` tinyint(1) DEFAULT 1 COMMENT '是否按日自动投入',
+  `sys001` datetime DEFAULT NULL,
+  `sys002` datetime DEFAULT NULL,
+  `sys003` bigint DEFAULT NULL,
+  `sys004` bigint DEFAULT NULL,
+  `sys005` int DEFAULT 1,
+  `sys006` varchar(64) DEFAULT '',
+  `sys007` varchar(64) DEFAULT '',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_user` (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='黄金投资设置(每用户一条)';
+
+CREATE TABLE IF NOT EXISTS `biz_gold_flow` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `user_id` bigint NOT NULL,
+  `flow_date` date NOT NULL COMMENT '投入日期',
+  `amount` decimal(18,2) DEFAULT '0.00' COMMENT '投入金额(元)',
+  `memo` varchar(255) DEFAULT '' COMMENT '备注',
+  `sys001` datetime DEFAULT NULL,
+  `sys002` datetime DEFAULT NULL,
+  `sys003` bigint DEFAULT NULL,
+  `sys004` bigint DEFAULT NULL,
+  `sys005` int DEFAULT 1,
+  `sys006` varchar(64) DEFAULT '',
+  `sys007` varchar(64) DEFAULT '',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_user_date` (`user_id`,`flow_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='黄金历史投入金额';
+
+CREATE TABLE IF NOT EXISTS `biz_gold_trade` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `user_id` bigint NOT NULL,
+  `trade_date` date NOT NULL COMMENT '买入日期',
+  `buy_mode` varchar(8) DEFAULT 'GRAM' COMMENT 'GRAM/UNIT',
+  `channel` varchar(16) DEFAULT 'FUND' COMMENT 'FUND=基金, BANK=银行',
+  `price` decimal(12,2) DEFAULT NULL COMMENT '成交价(元/克)',
+  `grams` decimal(18,4) DEFAULT '0.0000' COMMENT '买入克数',
+  `amount` decimal(18,2) DEFAULT '0.00' COMMENT '买入金额',
+  `units` decimal(18,4) DEFAULT '0.0000' COMMENT '买入份数',
+  `fee` decimal(18,2) DEFAULT '0.00' COMMENT '手续费',
+  `source` varchar(16) DEFAULT '' COMMENT 'AUTO/MANUAL',
+  `note` varchar(255) DEFAULT '' COMMENT '备注',
+  `sys001` datetime DEFAULT NULL,
+  `sys002` datetime DEFAULT NULL,
+  `sys003` bigint DEFAULT NULL,
+  `sys004` bigint DEFAULT NULL,
+  `sys005` int DEFAULT 1,
+  `sys006` varchar(64) DEFAULT '',
+  `sys007` varchar(64) DEFAULT '',
+  PRIMARY KEY (`id`),
+  KEY `idx_user_date` (`user_id`,`trade_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='黄金买入流水';
+
+CREATE TABLE IF NOT EXISTS `biz_gold_daily` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `user_id` bigint NOT NULL,
+  `trade_date` date NOT NULL COMMENT '交易日',
+  `price` decimal(12,2) DEFAULT NULL COMMENT '当日金价',
+  `deposit` decimal(18,2) DEFAULT '0.00' COMMENT '当日投入',
+  `buy_amount` decimal(18,2) DEFAULT '0.00' COMMENT '当日买入金额',
+  `grams` decimal(18,4) DEFAULT '0.0000' COMMENT '当日买入克数',
+  `cumulative_grams` decimal(18,4) DEFAULT '0.0000' COMMENT '累计克数',
+  `cumulative_invested` decimal(18,2) DEFAULT '0.00' COMMENT '累计投入',
+  `market_value` decimal(18,2) DEFAULT '0.00' COMMENT '市值',
+  `equity` decimal(18,2) DEFAULT '0.00' COMMENT '总权益',
+  `profit` decimal(18,2) DEFAULT '0.00' COMMENT '收益',
+  `profit_rate` decimal(12,8) DEFAULT '0.00000000' COMMENT '收益率',
+  `sys001` datetime DEFAULT NULL,
+  `sys002` datetime DEFAULT NULL,
+  `sys003` bigint DEFAULT NULL,
+  `sys004` bigint DEFAULT NULL,
+  `sys005` int DEFAULT 1,
+  `sys006` varchar(64) DEFAULT '',
+  `sys007` varchar(64) DEFAULT '',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_user_date` (`user_id`,`trade_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='黄金投资每日快照';

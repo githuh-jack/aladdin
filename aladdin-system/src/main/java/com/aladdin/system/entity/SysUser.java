@@ -43,4 +43,8 @@ public class SysUser extends BaseEntity {
     /** 用户所属部门名称集合展示(逗号分隔) */
     @Column(ignore = true)
     private String deptNames;
+
+    /** 已开通的应用编码(授权维护用，非表字段) */
+    @Column(ignore = true)
+    private java.util.List<String> appCodes;
 }

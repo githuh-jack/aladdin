@@ -46,4 +46,7 @@ public class PmTask extends BaseEntity {
     private String projectName;
     @Column(ignore = true)
     private String openedByName;
+    /** 已登记工时合计(小时) */
+    @Column(ignore = true)
+    private BigDecimal actualHours;
 }

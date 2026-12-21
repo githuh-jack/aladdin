@@ -384,7 +384,7 @@ public class LetterController {
         if (letter == null) {
             throw new BusinessException(GlobalErrorCode.DATA_NOT_FOUND);
         }
-        // 权限：发件人/收件人可见(地址信件仅发件人可见)；admin 角色由 AdminAwareAccessDecisionManager 放行
+        // 权限：发件人/收件人可见(地址信件仅发件人可见)；管理员具备全部权限，由统一权限决策放行
         boolean isSender = userId.equals(letter.getSenderId());
         boolean isReceiver = userId.equals(letter.getReceiverId());
         if (!isSender && !isReceiver) {

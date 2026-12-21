@@ -66,6 +66,13 @@ public class EmailVerifyCodeService {
     @Value("${biz.email.resend-seconds:60}")
     private int resendSeconds;
 
+    /** 单IP每日发送上限(防止邮件轰炸) */
+    @Value("${biz.email.ip-daily-limit:20}")
+    private int ipDailyLimit;
+
+    /** 验证码最大错误次数，超过后当前验证码失效 */
+    private static final int MAX_VERIFY_FAIL = 5;
+
     /**
      * 发送验证码：生成 → 暂存Redis → SMTP发送；无论成功失败均写一条 biz_email_send_log
      * 发送成功后验证码才缓存进Redis，并启动重发频率限制
@@ -78,6 +85,8 @@ public class EmailVerifyCodeService {
             throw new BusinessException("邮箱格式不正确");
         }
         email = email.trim().toLowerCase();
+        // 单IP每日发送上限：避免攻击者批量轰炸任意邮箱并消耗 SMTP 配额
+        checkIpDailyLimit();
         // 重发频率限制：同邮箱 resendSeconds 秒内只允许一次
         String limitKey = RedisKeyConstant.EMAIL_CODE_LIMIT + email;
         if (Boolean.TRUE.equals(redisService.hasKey(limitKey))) {
@@ -89,7 +98,8 @@ public class EmailVerifyCodeService {
         BizEmailSendLog record = new BizEmailSendLog();
         record.setEmail(email);
         record.setScene(scene == null ? "" : scene);
-        record.setCode(code);
+        // 安全基线：发送日志不落库明文验证码，避免数据库/备份泄露后被直接利用
+        record.setCode("******");
         record.setSendTime(now);
         record.setExpireTime(now.plusMinutes(expireMinutes));
         record.setClientIp(currentIp());
@@ -127,13 +137,46 @@ public class EmailVerifyCodeService {
         if (email == null || code == null) {
             return false;
         }
-        String key = RedisKeyConstant.EMAIL_CODE + sceneKey(scene) + email.trim().toLowerCase();
+        String normalizedEmail = email.trim().toLowerCase();
+        String key = RedisKeyConstant.EMAIL_CODE + sceneKey(scene) + normalizedEmail;
         String cached = redisService.getString(key);
-        if (cached == null || !cached.equals(code.trim())) {
+        if (cached == null) {
             return false;
         }
-        redisService.deleteString(key);
-        return true;
+        if (cached.equals(code.trim())) {
+            redisService.deleteString(key);
+            redisService.delete(RedisKeyConstant.EMAIL_CODE_FAIL + sceneKey(scene) + normalizedEmail);
+            return true;
+        }
+        // 校验失败计数：同一验证码最多允许错误 MAX_VERIFY_FAIL 次，超过后强制失效，防止暴力枚举
+        String failKey = RedisKeyConstant.EMAIL_CODE_FAIL + sceneKey(scene) + normalizedEmail;
+        Long failCount = redisService.increment(failKey);
+        if (failCount != null && failCount == 1L) {
+            redisService.expire(failKey, expireMinutes, TimeUnit.MINUTES);
+        }
+        if (failCount != null && failCount >= MAX_VERIFY_FAIL) {
+            redisService.deleteString(key);
+            redisService.delete(failKey);
+        }
+        return false;
+    }
+
+    /**
+     * 单IP每日发送次数限制，超限后拒绝发送
+     */
+    private void checkIpDailyLimit() {
+        String ip = currentIp();
+        if (ip == null || ip.isEmpty()) {
+            return;
+        }
+        String ipKey = RedisKeyConstant.EMAIL_IP_LIMIT + ip;
+        Long count = redisService.increment(ipKey);
+        if (count != null && count == 1L) {
+            redisService.expire(ipKey, 1, TimeUnit.DAYS);
+        }
+        if (count != null && count > ipDailyLimit) {
+            throw new BusinessException("该IP今日发送次数已达上限，请明日再试");
+        }
     }
 
     /** 场景键：空/默认场景归入register，避免空场景跨用 */

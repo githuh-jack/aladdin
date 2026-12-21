@@ -32,6 +32,9 @@ public class SysUserServiceImpl extends BaseServiceImpl<SysUserDao, SysUser> imp
     @org.springframework.beans.factory.annotation.Autowired
     private com.aladdin.system.dao.SysUserDeptDao sysUserDeptDao;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aladdin.system.service.SysUserAppService sysUserAppService;
+
     public SysUserServiceImpl(SecurityProperties securityProperties, RedisService redisService, @Lazy PasswordEncoder passwordEncoder) {
         this.securityProperties = securityProperties;
         this.redisService = redisService;
@@ -171,6 +174,14 @@ public class SysUserServiceImpl extends BaseServiceImpl<SysUserDao, SysUser> imp
         user.setId(userId);
         user.setDeptId(primary);
         getMapper().update(user);
+    }
+
+    /**
+     * 更新用户已开通的应用服务
+     */
+    @Override
+    public void saveUserApps(Long userId, List<String> appCodes) {
+        sysUserAppService.replace(userId, appCodes);
     }
 
     /**

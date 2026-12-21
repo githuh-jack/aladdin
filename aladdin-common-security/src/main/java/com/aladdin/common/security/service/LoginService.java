@@ -72,6 +72,10 @@ public class LoginService {
         Set<String> permissions = new java.util.HashSet<>();
         loginUser.getAuthorities().forEach(a -> permissions.add(a.getAuthority()));
         claims.put("permissions", permissions);
+        // 账号统一到sys_user：标识当前登录所属应用与系统用户ID
+        claims.put("appCode", TokenService.DEFAULT_APP_CODE);
+        claims.put("userType", "sys");
+        claims.put("sysUserId", loginUser.getUserId());
 
         String token = tokenService.createToken(loginUser.getUserId(), loginUser.getUsername(), claims);
 
@@ -88,7 +92,7 @@ public class LoginService {
     public void logout() {
         Long userId = getCurrentUserId();
         if (userId != null) {
-            tokenService.removeToken(userId);
+            tokenService.removeToken(getCurrentAppCode(), userId);
         }
         SecurityContextHolder.clearContext();
         UserContextHolder.clear();
@@ -122,5 +126,77 @@ public class LoginService {
             return ((LoginUserDetails) principal).getUsername();
         }
         return authentication.getName();
+    }
+
+    /**
+     * 获取当前登录的系统用户ID(sys_user.id)
+     * 系统登录时与subject一致；传信纸船/项目管理登录时由Token声明携带
+     */
+    public static Long getCurrentSysUserId() {
+        LoginUserDetails details = currentDetails();
+        if (details == null) {
+            return null;
+        }
+        Object value = details.getAttribute("sysUserId");
+        if (value instanceof Number) {
+            return ((Number) value).longValue();
+        }
+        if (value != null) {
+            try {
+                return Long.parseLong(value.toString());
+            } catch (NumberFormatException ignored) {
+                // 忽略非法声明
+            }
+        }
+        String userType = getCurrentUserType();
+        if (userType == null || "sys".equals(userType)) {
+            return details.getUserId();
+        }
+        return null;
+    }
+
+    /**
+     * 获取当前登录所属应用编码(system/paper_boat/pm)
+     */
+    public static String getCurrentAppCode() {
+        LoginUserDetails details = currentDetails();
+        if (details == null) {
+            return null;
+        }
+        Object value = details.getAttribute("appCode");
+        return value == null ? null : value.toString();
+    }
+
+    /**
+     * 获取当前登录用户类型(sys/paper_boat的biz/pm)
+     */
+    public static String getCurrentUserType() {
+        LoginUserDetails details = currentDetails();
+        if (details == null) {
+            return null;
+        }
+        Object value = details.getAttribute("userType");
+        return value == null ? null : value.toString();
+    }
+
+    /**
+     * 当前登录是否具备指定权限(含ROLE_角色)
+     */
+    public static boolean hasAuthority(String authority) {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null || !authentication.isAuthenticated() || authority == null) {
+            return false;
+        }
+        return authentication.getAuthorities().stream()
+                .anyMatch(a -> authority.equals(a.getAuthority()));
+    }
+
+    private static LoginUserDetails currentDetails() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null || !authentication.isAuthenticated()) {
+            return null;
+        }
+        Object principal = authentication.getPrincipal();
+        return principal instanceof LoginUserDetails ? (LoginUserDetails) principal : null;
     }
 }

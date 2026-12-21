@@ -51,4 +51,7 @@ public interface SysUserService extends BaseService<SysUser> {
      * 保存用户多部门关联(第一个为主部门，同步更新sys_user.dept_id)
      */
     void saveUserDepts(Long userId, java.util.List<Long> deptIds);
+
+    /** 更新用户已开通的应用服务 */
+    void saveUserApps(Long userId, java.util.List<String> appCodes);
 }

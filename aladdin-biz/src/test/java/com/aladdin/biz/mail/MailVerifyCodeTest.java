@@ -31,9 +31,8 @@ public class MailVerifyCodeTest {
 
     /** 发件邮箱 */
     private static final String FROM_EMAIL = "yunxinxiaozhan@foxmail.com";
-    /** 认证密码：QQ/163=SMTP授权码 / Outlook=应用密码（个人账户基础认证已被微软停用，走不通） */
-//    private static final String AUTH_CODE = "ojwgqhxmkdfmeehx";
-    private static final String AUTH_CODE = "smmjzjllkjvfdeid";
+    /** 认证密码：QQ/163=SMTP授权码 / Outlook=应用密码，本地运行时自行填写，禁止提交真实口令 */
+    private static final String AUTH_CODE = "your-smtp-auth-code";
     /** 收件邮箱 */
     private static final String TO_EMAIL = "1446977718@qq.com";
 

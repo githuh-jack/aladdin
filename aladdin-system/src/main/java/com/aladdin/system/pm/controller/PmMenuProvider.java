@@ -30,11 +30,11 @@ public class PmMenuProvider {
 
     /** 角色 -> 可见子菜单path集合(admin见全部) */
     private static final Map<String, Set<String>> ROLE_MENUS = Map.of(
-            "owner", Set.of("/app/pm/program", "/app/pm/project", "/app/pm/workbench", "/app/pm/stat", "/app/pm/worklog", "/app/pm/flowtodo"),
-            "product", Set.of("/app/pm/product", "/app/pm/module", "/app/pm/plan", "/app/pm/story", "/app/pm/release", "/app/pm/workbench", "/app/pm/worklog", "/app/pm/file", "/app/pm/flowtodo"),
-            "manager", Set.of("/app/pm/project", "/app/pm/story", "/app/pm/task", "/app/pm/workbench", "/app/pm/stat", "/app/pm/worklog", "/app/pm/file", "/app/pm/flowtodo"),
-            "dev", Set.of("/app/pm/task", "/app/pm/bug", "/app/pm/commit", "/app/pm/workbench", "/app/pm/worklog", "/app/pm/file", "/app/pm/flowtodo"),
-            "tester", Set.of("/app/pm/case", "/app/pm/bug", "/app/pm/workbench", "/app/pm/worklog", "/app/pm/file", "/app/pm/flowtodo"));
+            "owner", Set.of("/app/pm/dashboard", "/app/pm/program", "/app/pm/project", "/app/pm/project-workbench", "/app/pm/my-task", "/app/pm/workbench", "/app/pm/stat", "/app/pm/worklog", "/app/pm/flowtodo"),
+            "product", Set.of("/app/pm/dashboard", "/app/pm/module", "/app/pm/plan", "/app/pm/story", "/app/pm/release", "/app/pm/project-workbench", "/app/pm/my-task", "/app/pm/workbench", "/app/pm/worklog", "/app/pm/file", "/app/pm/flowtodo"),
+            "manager", Set.of("/app/pm/dashboard", "/app/pm/project", "/app/pm/project-workbench", "/app/pm/story", "/app/pm/task", "/app/pm/my-task", "/app/pm/workbench", "/app/pm/stat", "/app/pm/worklog", "/app/pm/file", "/app/pm/flowtodo"),
+            "dev", Set.of("/app/pm/dashboard", "/app/pm/task", "/app/pm/my-task", "/app/pm/bug", "/app/pm/commit", "/app/pm/project-workbench", "/app/pm/workbench", "/app/pm/worklog", "/app/pm/file", "/app/pm/flowtodo"),
+            "tester", Set.of("/app/pm/dashboard", "/app/pm/my-task", "/app/pm/case", "/app/pm/bug", "/app/pm/project-workbench", "/app/pm/workbench", "/app/pm/worklog", "/app/pm/file", "/app/pm/flowtodo"));
 
     private final SysResourceDao sysResourceDao;
     private final PmUserDao pmUserDao;
@@ -61,22 +61,23 @@ public class PmMenuProvider {
             return List.of();
         }
         String role = user.getRole() == null ? "admin" : user.getRole();
-        List<SysResource> all = sysResourceDao.selectListByQuery(QueryWrapper.create()
-                .where(new QueryColumn("path").likeLeft(PM_MENU_ROOT_PATH + "/"))
-                .and(new QueryColumn("resource_type").eq("M"))
-                .and(new QueryColumn("status").eq(1)));
-        if (all.isEmpty()) {
+        // 子菜单(/app/pm/ 前缀)
+        List<SysResource> children = sysResourceDao.selectListByQuery(QueryWrapper.create()
+                        .where(new QueryColumn("path").likeLeft(PM_MENU_ROOT_PATH + "/"))
+                        .and(new QueryColumn("resource_type").eq("M"))
+                        .and(new QueryColumn("status").eq(1)))
+                .stream()
+                .sorted(Comparator.comparing(r -> r.getSort() == null ? 0 : r.getSort()))
+                .collect(java.util.stream.Collectors.toList());
+        if (children.isEmpty()) {
             return List.of();
         }
         // 根节点
-        SysResource root = all.stream()
-                .filter(r -> PM_MENU_ROOT_PATH.equals(r.getPath()))
-                .findFirst().orElse(null);
-        // 子菜单
-        List<SysResource> children = all.stream()
-                .filter(r -> !PM_MENU_ROOT_PATH.equals(r.getPath()))
-                .sorted(Comparator.comparing(r -> r.getSort() == null ? 0 : r.getSort()))
-                .collect(java.util.stream.Collectors.toList());
+        SysResource root = sysResourceDao.selectOneByQuery(QueryWrapper.create()
+                .where(new QueryColumn("path").eq(PM_MENU_ROOT_PATH))
+                .and(new QueryColumn("resource_type").eq("M"))
+                .and(new QueryColumn("status").eq(1))
+                .limit(1));
         if (!"admin".equals(role)) {
             Set<String> allowed = ROLE_MENUS.getOrDefault(role, Collections.emptySet());
             children.removeIf(r -> !allowed.contains(r.getPath()));

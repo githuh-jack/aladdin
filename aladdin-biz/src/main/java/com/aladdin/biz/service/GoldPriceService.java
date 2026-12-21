@@ -39,6 +39,9 @@ import java.util.Map;
 public class GoldPriceService {
 
     private static final String DAILY_URL = "https://www.sge.com.cn/graph/Dailyhq";
+
+    /** 行情数据保留起始日，更早的数据不再同步并定期清理 */
+    public static final LocalDate MIN_TRADE_DATE = LocalDate.of(2026, 11, 1);
     private static final String QUOTE_URL = "https://www.sge.com.cn/graph/quotations?instid=Au99.99";
     private static final long QUOTE_CACHE_MILLIS = 15_000L;
 
@@ -62,9 +65,11 @@ public class GoldPriceService {
     public synchronized Map<String, Object> syncFromSge() {
         String body = postDaily();
         List<GoldPrice> rows = parseDaily(body);
+        rows.removeIf(r -> r.getTradeDate() == null || r.getTradeDate().isBefore(MIN_TRADE_DATE));
         if (rows.isEmpty()) {
             throw new BusinessException(GlobalErrorCode.FAIL, "上金所返回行情为空");
         }
+        priceDao.deleteBefore(MIN_TRADE_DATE);
         Map<LocalDate, GoldPrice> exists = new HashMap<>();
         for (GoldPrice p : priceDao.selectListByQuery(QueryWrapper.create())) {
             exists.put(p.getTradeDate(), p);
@@ -136,9 +141,10 @@ public class GoldPriceService {
 
     public List<GoldPrice> listPrices(LocalDate startDate, LocalDate endDate) {
         QueryWrapper qw = QueryWrapper.create();
-        if (startDate != null) {
-            qw.where(new com.mybatisflex.core.query.QueryColumn("trade_date").ge(startDate));
+        if (startDate == null || startDate.isBefore(MIN_TRADE_DATE)) {
+            startDate = MIN_TRADE_DATE;
         }
+        qw.where(new com.mybatisflex.core.query.QueryColumn("trade_date").ge(startDate));
         if (endDate != null) {
             qw.where(new com.mybatisflex.core.query.QueryColumn("trade_date").le(endDate));
         }
@@ -150,12 +156,25 @@ public class GoldPriceService {
         return priceDao.selectLatest();
     }
 
+    /** 指定日期当日或之前最近一个交易日的行情（用于确定买入成交价） */
+    public GoldPrice priceOnOrBefore(LocalDate date) {
+        QueryWrapper qw = QueryWrapper.create();
+        qw.where(new com.mybatisflex.core.query.QueryColumn("trade_date").le(date));
+        qw.orderBy(new com.mybatisflex.core.query.QueryColumn("trade_date").desc());
+        qw.limit(1);
+        return priceDao.selectOneByQuery(qw);
+    }
+
     public void savePrice(GoldPrice price) {
         priceDao.insert(price);
     }
 
     public LocalDate earliestDate() {
-        return priceDao.selectEarliestDate();
+        LocalDate earliest = priceDao.selectEarliestDate();
+        if (earliest == null || earliest.isBefore(MIN_TRADE_DATE)) {
+            return MIN_TRADE_DATE;
+        }
+        return earliest;
     }
 
     private Map<String, Object> fetchLiveQuote() throws Exception {

@@ -12,7 +12,10 @@ import org.springframework.cloud.client.discovery.EnableDiscoveryClient;
  */
 @SpringBootApplication(scanBasePackages = {"com.aladdin.system", "com.aladdin.common"})
 @EnableDiscoveryClient
-@MapperScan({"com.aladdin.system.dao"})
+@MapperScan({"com.aladdin.system.dao", "com.aladdin.system.pm.dao",
+        "com.aladdin.system.oa.dao", "com.aladdin.system.wms.dao",
+        "com.aladdin.system.mall.dao", "com.aladdin.system.property.dao",
+        "com.aladdin.system.trade.dao"})
 public class SystemApplication {
 
     public static void main(String[] args) {

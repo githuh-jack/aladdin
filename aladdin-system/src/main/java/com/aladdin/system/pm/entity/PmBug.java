@@ -35,7 +35,15 @@ public class PmBug extends BaseEntity {
     private String resolveRemark;
     /** 转发/领取说明 */
     private String remark;
+    /** 关联需求ID */
+    private Long storyId;
+    /** 关联发布ID */
+    private Long releaseId;
 
+    @Column(ignore = true)
+    private String storyTitle;
+    @Column(ignore = true)
+    private String releaseName;
     @Column(ignore = true)
     private String productName;
     @Column(ignore = true)

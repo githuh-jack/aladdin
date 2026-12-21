@@ -12,6 +12,7 @@ import com.aladdin.system.pm.entity.PmStakeholder;
 import com.aladdin.system.pm.entity.PmUser;
 import com.mybatisflex.core.paginate.Page;
 import com.mybatisflex.core.query.QueryWrapper;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
@@ -31,6 +32,7 @@ import static com.aladdin.system.pm.entity.table.PmStakeholderTableDef.PM_STAKEH
  * @author cles
  * @date 2026/11/02
  */
+@PreAuthorize("@pmAuthHelper.canAccess()")
 @RestController
 @RequestMapping("/pm")
 public class PmProgramController {

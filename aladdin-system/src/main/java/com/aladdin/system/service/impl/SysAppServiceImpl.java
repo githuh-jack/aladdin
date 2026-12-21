@@ -151,4 +151,17 @@ public class SysAppServiceImpl extends BaseServiceImpl<SysAppDao, SysApp> implem
         updateById(update);
         return executed;
     }
+
+    @Override
+    public List<SysApp> listEnabledApps(java.util.Collection<String> appCodes) {
+        QueryWrapper query = QueryWrapper.create().where("status = 1");
+        if (appCodes != null) {
+            if (appCodes.isEmpty()) {
+                return new java.util.ArrayList<>();
+            }
+            query.and(new com.mybatisflex.core.query.QueryColumn("app_code").in(appCodes));
+        }
+        query.orderBy("id ASC");
+        return getMapper().selectListByQuery(query);
+    }
 }

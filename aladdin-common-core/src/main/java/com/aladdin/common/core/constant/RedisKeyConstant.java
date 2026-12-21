@@ -37,6 +37,10 @@ public interface RedisKeyConstant {
     String EMAIL_CODE = PREFIX + "email:code:";
     /** 邮箱验证码发送频率限制 */
     String EMAIL_CODE_LIMIT = PREFIX + "email:code:limit:";
+    /** 邮箱验证码按IP发送限制 */
+    String EMAIL_IP_LIMIT = PREFIX + "email:code:ip:";
+    /** 邮箱验证码校验失败次数 */
+    String EMAIL_CODE_FAIL = PREFIX + "email:code:fail:";
     /** 站内信未读数 */
     String MSG_UNREAD_COUNT = PREFIX + "msg:unread:";
     /** 租户缓存 */

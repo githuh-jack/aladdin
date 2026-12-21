@@ -58,6 +58,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 Claims claims = tokenService.parseToken(token);
                 Long userId = Long.parseLong(claims.getSubject());
                 String username = claims.get("username", String.class);
+                // 账号统一到sys_user后，Token携带所属应用/系统用户ID/用户类型
+                String appCode = claimString(claims, "appCode", TokenService.DEFAULT_APP_CODE);
+                Object sysUserIdClaim = claims.get("sysUserId");
+                Long sysUserId = sysUserIdClaim == null ? null : Long.parseLong(sysUserIdClaim.toString());
+                String userType = claimString(claims, "userType", null);
 
                 Set<String> permissions = new HashSet<>();
                 Object permsObj = claims.get("permissions");
@@ -78,6 +83,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 }
 
                 LoginUserDetails loginUser = new LoginUserDetails(userId, username, "", 1, permissions);
+                loginUser.setAttribute("appCode", appCode);
+                if (sysUserId != null) {
+                    loginUser.setAttribute("sysUserId", sysUserId);
+                }
+                if (userType != null) {
+                    loginUser.setAttribute("userType", userType);
+                }
 
                 UsernamePasswordAuthenticationToken authentication =
                         new UsernamePasswordAuthenticationToken(loginUser, null, loginUser.getAuthorities());
@@ -109,5 +121,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             return bearerToken.substring(securityProperties.getToken().getPrefix().length());
         }
         return bearerToken;
+    }
+
+    private String claimString(Claims claims, String key, String defaultValue) {
+        Object value = claims.get(key);
+        return value == null || value.toString().trim().isEmpty() ? defaultValue : value.toString();
     }
 }

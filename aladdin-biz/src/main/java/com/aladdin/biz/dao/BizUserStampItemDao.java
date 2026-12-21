@@ -40,6 +40,19 @@ public interface BizUserStampItemDao extends BaseDao<BizUserStampItem> {
     int consumeAvailable(@Param("userId") Long userId, @Param("stampId") Long stampId,
                          @Param("letterId") Long letterId);
 
+    /** 统计用户某模板下未使用的实例数量 */
+    @Select("SELECT COUNT(*) FROM biz_user_stamp_item " +
+            "WHERE sys005 = 1 AND user_id = #{userId} AND stamp_id = #{stampId} AND status = 1")
+    int countUnused(@Param("userId") Long userId, @Param("stampId") Long stampId);
+
+    /** 退款回收：删除该用户某模板下未使用的实例(取最新购入的若干张) */
+    @Update("DELETE FROM biz_user_stamp_item WHERE id IN (" +
+            "SELECT id FROM (SELECT id FROM biz_user_stamp_item " +
+            "WHERE sys005 = 1 AND user_id = #{userId} AND stamp_id = #{stampId} AND status = 1 " +
+            "ORDER BY id DESC LIMIT #{quantity}) t)")
+    int deleteUnused(@Param("userId") Long userId, @Param("stampId") Long stampId,
+                     @Param("quantity") int quantity);
+
     /** 后台邮票列表：全部实例明细(邮票/归属人/使用状态/所用信件) */
     @Select("<script>" +
             "SELECT si.id, si.code, si.stamp_id AS stampId, s.name AS stampName, s.image_url AS stampImageUrl, " +

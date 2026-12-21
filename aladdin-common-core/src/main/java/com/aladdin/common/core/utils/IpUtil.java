@@ -33,7 +33,9 @@ public class IpUtil {
             ip = request.getRemoteAddr();
         }
         if (ip != null && ip.contains(",")) {
-            ip = ip.split(",")[0].trim();
+            // 取代理追加的最后一跳，避免客户端伪造首个 X-Forwarded-For 值
+            String[] parts = ip.split(",");
+            ip = parts[parts.length - 1].trim();
         }
         return ip;
     }

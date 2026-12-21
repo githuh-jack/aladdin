@@ -10,23 +10,42 @@ spring:
     nacos:
       discovery:
         server-addr: 127.0.0.1:8848
+  datasource:
+    type: com.alibaba.druid.pool.DruidDataSource
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://localhost:3306/aladdin?serverTimezone=Asia/Shanghai&zeroDateTimeBehavior=convertToNull&autoReconnect=true&useSSL=false&allowPublicKeyRetrieval=true
+    username: root
+    password: ${ALADDIN_DB_PASSWORD:}
+    druid:
+      initial-size: 5
+      min-idle: 5
+      max-active: 20
   servlet:
     multipart:
       max-file-size: 50MB
       max-request-size: 50MB
 
+mybatis-flex:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    logic-delete-column: sys005
+    normal-value-of-logic-delete: 1
+    deleted-value-of-logic-delete: 0
+
 aladdin:
   security:
     enabled: true
     whitelist:
-      - /file/upload
+      # 上传接口必须登录后调用，不再匿名开放
       - /doc.html
       - /webjars/**
       - /v3/api-docs/**
       - /swagger-resources/**
-      - /actuator/**
+
     token:
-      secret: aladdin-platform-secret-key-2026
+      # 生产环境必须通过环境变量 ALADDIN_JWT_SECRET 注入独立密钥，禁止沿用默认值
+      secret: ${ALADDIN_JWT_SECRET:}
       expire-minutes: 120
       header: Authorization
       prefix: "Bearer "
@@ -50,8 +69,8 @@ aladdin:
       # MinIO服务地址
       endpoint: "http://127.0.0.1:9000"
       # 访问密钥
-      access-key: "minioadmin"
+      access-key: ${ALADDIN_MINIO_ACCESS_KEY:}
       # 秘密密钥
-      secret-key: "minioadmin"
+      secret-key: ${ALADDIN_MINIO_SECRET_KEY:}
       # 存储桶名称
       bucket-name: "aladdin"

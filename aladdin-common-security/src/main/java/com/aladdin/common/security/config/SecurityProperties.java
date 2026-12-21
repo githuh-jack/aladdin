@@ -21,9 +21,16 @@ public class SecurityProperties {
     private IpList ipList = new IpList();
     private Tenant tenant = new Tenant();
 
+    /**
+     * 开发调试模式开关。
+     * 仅允许在本地/开发环境配置为 true，生产环境必须保持 false。
+     * 开启后才允许 admin 默认免密登录、演示账号与明文密码兼容等开发便利逻辑。
+     */
+    private boolean devMode = false;
+
     @Data
     public static class Token {
-        private String secret = "aladdin-platform-secret-key-2026";
+        private String secret = "";
         private long expireMinutes = 120;
         private String header = "Authorization";
         private String prefix = "Bearer ";

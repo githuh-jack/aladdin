@@ -13,7 +13,7 @@ import org.apache.ibatis.annotations.Param;
  */
 public interface GoldTradeDao extends BaseDao<GoldTrade> {
 
-    /** 回放重建前物理删除，避免逻辑删除残留 */
-    @Delete("DELETE FROM biz_gold_trade WHERE user_id = #{userId}")
-    int deleteAllByUser(@Param("userId") Long userId);
+    /** 回放重建前物理删除自动定投流水，手动记录的实际买入保留 */
+    @Delete("DELETE FROM biz_gold_trade WHERE user_id = #{userId} AND source = 'AUTO'")
+    int deleteAutoByUser(@Param("userId") Long userId);
 }

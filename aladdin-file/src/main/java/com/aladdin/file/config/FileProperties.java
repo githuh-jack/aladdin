@@ -46,10 +46,10 @@ public class FileProperties {
     public static class Minio {
         /** MinIO服务地址 */
         private String endpoint = "http://127.0.0.1:9000";
-        /** 访问Key */
-        private String accessKey = "minioadmin";
-        /** 密钥 */
-        private String secretKey = "minioadmin";
+        /** 访问Key，通过 ALADDIN_MINIO_ACCESS_KEY 注入 */
+        private String accessKey = "";
+        /** 密钥，通过 ALADDIN_MINIO_SECRET_KEY 注入 */
+        private String secretKey = "";
         /** 存储桶名称 */
         private String bucketName = "aladdin";
     }

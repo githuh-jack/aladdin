@@ -61,6 +61,13 @@ public class GoldPanelService {
         GoldSetting setting = settingDao.selectOneByQuery(
                 QueryWrapper.create().where(new QueryColumn("user_id").eq(userId)));
         if (setting != null) {
+            LocalDate earliest = priceService.earliestDate();
+            if (setting.getStartDate() == null
+                    || (earliest != null && setting.getStartDate().isBefore(earliest))) {
+                setting.setStartDate(earliest != null ? earliest : LocalDate.now());
+                setting.setSys002(LocalDateTime.now());
+                settingDao.update(setting);
+            }
             return setting;
         }
         setting = new GoldSetting();
@@ -226,12 +233,178 @@ public class GoldPanelService {
         replay(userId);
     }
 
-    public List<GoldTrade> listTrades(Long userId, int limit) {
-        return tradeDao.selectListByQuery(QueryWrapper.create()
+    /** 实际交易流水：手动买入 + 卖出，不含每日定投模拟流水 */
+    public List<GoldTrade> listManualTrades(Long userId) {
+        List<GoldTrade> list = tradeDao.selectListByQuery(QueryWrapper.create()
                 .where(new QueryColumn("user_id").eq(userId))
+                .where(new QueryColumn("source").in("MANUAL", "SELL"))
                 .orderBy(new QueryColumn("trade_date").desc())
-                .orderBy(new QueryColumn("id").desc())
-                .limit(limit));
+                .orderBy(new QueryColumn("id").desc()));
+        list.forEach(t -> t.setTradeType("SELL".equals(t.getSource()) ? "SELL" : "BUY"));
+        return list;
+    }
+
+    /** 当前实际持仓克数（手动买入 - 卖出） */
+    public BigDecimal actualHoldingGrams(Long userId) {
+        BigDecimal grams = ZERO;
+        for (GoldTrade t : listManualTrades(userId)) {
+            if ("SELL".equals(t.getTradeType())) {
+                grams = grams.subtract(t.getGrams() == null ? ZERO : t.getGrams());
+            } else {
+                grams = grams.add(t.getGrams() == null ? ZERO : t.getGrams());
+            }
+        }
+        return grams.max(ZERO).setScale(SCALE, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * 卖出黄金：校验持仓克数，按当日收盘价（或指定价）生成卖出流水
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public GoldTrade sellGold(Long userId, Map<String, Object> body) {
+        if (body.get("tradeDate") == null || String.valueOf(body.get("tradeDate")).trim().isEmpty()) {
+            throw new BusinessException(GlobalErrorCode.FAIL, "请选择卖出日期");
+        }
+        LocalDate tradeDate = LocalDate.parse(String.valueOf(body.get("tradeDate")).trim());
+        BigDecimal grams = positive(body.get("grams"), null);
+        if (grams == null) {
+            throw new BusinessException(GlobalErrorCode.FAIL, "请输入卖出克数");
+        }
+        BigDecimal holdings = actualHoldingGrams(userId);
+        if (grams.compareTo(holdings) > 0) {
+            throw new BusinessException(GlobalErrorCode.FAIL,
+                    "卖出克数超过当前持仓（" + holdings.stripTrailingZeros().toPlainString() + " 克）");
+        }
+        String channel = body.get("channel") == null ? "FUND"
+                : String.valueOf(body.get("channel")).trim().toUpperCase();
+        if (!"FUND".equals(channel) && !"BANK".equals(channel)) {
+            throw new BusinessException(GlobalErrorCode.FAIL, "卖出方式只能是基金或银行");
+        }
+        BigDecimal price = positive(body.get("price"), null);
+        if (price == null) {
+            GoldPrice closeRow = priceService.priceOnOrBefore(tradeDate);
+            if (closeRow == null || closeRow.getClosePrice() == null || closeRow.getClosePrice().signum() <= 0) {
+                throw new BusinessException(GlobalErrorCode.FAIL, "所选日期暂无行情收盘价，请手动填写成交价");
+            }
+            price = closeRow.getClosePrice();
+        }
+        BigDecimal amount = grams.multiply(price).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal fee = nonNegative(body.get("fee"), ZERO);
+        GoldTrade trade = new GoldTrade();
+        trade.setUserId(userId);
+        trade.setTradeDate(tradeDate);
+        trade.setChannel(channel);
+        trade.setBuyMode("GRAM");
+        trade.setPrice(price);
+        trade.setGrams(grams.setScale(SCALE, RoundingMode.HALF_UP));
+        trade.setAmount(amount);
+        trade.setUnits(ZERO);
+        trade.setFee(fee);
+        trade.setSource("SELL");
+        trade.setNote(body.get("note") == null ? "卖出黄金" : String.valueOf(body.get("note")));
+        trade.setTradeType("SELL");
+        trade.setSys001(LocalDateTime.now());
+        trade.setSys005(1);
+        tradeDao.insert(trade);
+        return trade;
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public GoldTrade saveManualTrade(Long userId, Long id, Map<String, Object> body) {
+        if (body.get("tradeDate") == null || String.valueOf(body.get("tradeDate")).trim().isEmpty()) {
+            throw new BusinessException(GlobalErrorCode.FAIL, "请选择买入日期");
+        }
+        LocalDate tradeDate = LocalDate.parse(String.valueOf(body.get("tradeDate")).trim());
+        String channel = body.get("channel") == null ? "FUND"
+                : String.valueOf(body.get("channel")).trim().toUpperCase();
+        if (!"FUND".equals(channel) && !"BANK".equals(channel)) {
+            throw new BusinessException(GlobalErrorCode.FAIL, "买入方式只能是基金或银行");
+        }
+        String mode = body.get("mode") == null ? "AMOUNT" : String.valueOf(body.get("mode")).trim().toUpperCase();
+        if (!"AMOUNT".equals(mode) && !"GRAM".equals(mode)) {
+            throw new BusinessException(GlobalErrorCode.FAIL, "成交方式不正确");
+        }
+        BigDecimal price;
+        BigDecimal amount;
+        BigDecimal grams;
+        if ("BANK".equals(channel)) {
+            // 银行买入：直接录入金额与克数，成交价按金额/克数折算
+            BigDecimal inputAmount = positive(body.get("amount"), null);
+            if (inputAmount == null) {
+                throw new BusinessException(GlobalErrorCode.FAIL, "请输入买入金额");
+            }
+            BigDecimal inputGrams = positive(body.get("grams"), null);
+            if (inputGrams == null) {
+                throw new BusinessException(GlobalErrorCode.FAIL, "请输入买入克数");
+            }
+            amount = inputAmount.setScale(2, RoundingMode.HALF_UP);
+            grams = inputGrams.setScale(SCALE, RoundingMode.HALF_UP);
+            price = amount.divide(grams, 2, RoundingMode.HALF_UP);
+        } else {
+            // 基金买入：成交价统一按所选日期当日（或之前最近交易日）收盘价确定
+            GoldPrice closeRow = priceService.priceOnOrBefore(tradeDate);
+            if (closeRow == null || closeRow.getClosePrice() == null || closeRow.getClosePrice().signum() <= 0) {
+                throw new BusinessException(GlobalErrorCode.FAIL, "所选日期暂无行情收盘价，无法确定成交价");
+            }
+            price = closeRow.getClosePrice();
+            if ("AMOUNT".equals(mode)) {
+                BigDecimal inputAmount = positive(body.get("amount"), null);
+                if (inputAmount == null) {
+                    throw new BusinessException(GlobalErrorCode.FAIL, "请输入买入金额");
+                }
+                amount = inputAmount.setScale(2, RoundingMode.HALF_UP);
+                grams = amount.divide(price, SCALE, RoundingMode.HALF_UP);
+            } else {
+                grams = positive(body.get("grams"), null);
+                if (grams == null) {
+                    throw new BusinessException(GlobalErrorCode.FAIL, "请输入买入克数");
+                }
+                amount = grams.multiply(price).setScale(2, RoundingMode.HALF_UP);
+            }
+        }
+        BigDecimal fee = nonNegative(body.get("fee"), ZERO);
+        String note = body.get("note") == null ? "" : String.valueOf(body.get("note"));
+
+        GoldTrade trade;
+        if (id == null) {
+            trade = new GoldTrade();
+            trade.setUserId(userId);
+            trade.setSource("MANUAL");
+            trade.setUnits(ZERO);
+            trade.setSys001(LocalDateTime.now());
+            trade.setSys005(1);
+        } else {
+            trade = tradeDao.selectOneById(id);
+            if (trade == null || !userId.equals(trade.getUserId()) || !"MANUAL".equals(trade.getSource())) {
+                throw new BusinessException(GlobalErrorCode.FAIL, "买入记录不存在");
+            }
+        }
+        trade.setChannel(channel);
+        trade.setBuyMode(mode);
+        trade.setTradeType("BUY");
+        trade.setTradeDate(tradeDate);
+        trade.setPrice(price);
+        trade.setGrams(grams);
+        trade.setAmount(amount);
+        trade.setFee(fee);
+        trade.setNote(note);
+        trade.setSys002(LocalDateTime.now());
+        if (trade.getId() == null) {
+            tradeDao.insert(trade);
+        } else {
+            tradeDao.update(trade);
+        }
+        return trade;
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteManualTrade(Long userId, Long id) {
+        GoldTrade trade = tradeDao.selectOneById(id);
+        if (trade == null || !userId.equals(trade.getUserId())
+                || (!"MANUAL".equals(trade.getSource()) && !"SELL".equals(trade.getSource()))) {
+            throw new BusinessException(GlobalErrorCode.FAIL, "交易记录不存在");
+        }
+        tradeDao.deleteById(id);
     }
 
     /** 按历史行情回放整个投资过程，重建买入流水与每日快照 */
@@ -248,34 +421,47 @@ public class GoldPanelService {
         }
         List<GoldPrice> prices = priceService.listPrices(start, null);
         dailyDao.deleteAllByUser(userId);
-        tradeDao.deleteAllByUser(userId);
+        tradeDao.deleteAutoByUser(userId);
         if (prices.isEmpty()) {
             return buildEmptyReplayResult("暂无行情数据，请先同步上金所行情");
         }
 
-        // 自动投入：为缺失的历史交易日补一笔默认投入（可随时编辑）
+        // 自动投入：为缺失的历史交易日补一笔默认投入，并按当前每日投入刷新自动流水金额
         List<GoldFlow> allFlows = flowDao.selectListByQuery(QueryWrapper.create()
                 .where(new QueryColumn("user_id").eq(userId)));
         Map<LocalDate, GoldFlow> flowMap = allFlows.stream()
                 .collect(Collectors.toMap(GoldFlow::getFlowDate, f -> f, (a, b) -> a));
         if (Boolean.TRUE.equals(setting.getAutoDeposit())) {
+            BigDecimal dailyAmount = setting.getDailyAmount();
             List<GoldFlow> seeds = new ArrayList<>();
+            List<GoldFlow> amountUpdates = new ArrayList<>();
             for (GoldPrice p : prices) {
-                if (p.getTradeDate().isBefore(start) || flowMap.containsKey(p.getTradeDate())) {
+                if (p.getTradeDate().isBefore(start)) {
                     continue;
                 }
-                GoldFlow f = new GoldFlow();
-                f.setUserId(userId);
-                f.setFlowDate(p.getTradeDate());
-                f.setAmount(setting.getDailyAmount());
-                f.setMemo("每日自动投入");
-                f.setSys001(LocalDateTime.now());
-                f.setSys005(1);
-                seeds.add(f);
-                flowMap.put(f.getFlowDate(), f);
+                GoldFlow existing = flowMap.get(p.getTradeDate());
+                if (existing == null) {
+                    GoldFlow f = new GoldFlow();
+                    f.setUserId(userId);
+                    f.setFlowDate(p.getTradeDate());
+                    f.setAmount(dailyAmount);
+                    f.setMemo("每日自动投入");
+                    f.setSys001(LocalDateTime.now());
+                    f.setSys005(1);
+                    seeds.add(f);
+                    flowMap.put(f.getFlowDate(), f);
+                } else if (isAutoFlow(existing)
+                        && (existing.getAmount() == null || existing.getAmount().compareTo(dailyAmount) != 0)) {
+                    existing.setAmount(dailyAmount);
+                    existing.setSys002(LocalDateTime.now());
+                    amountUpdates.add(existing);
+                }
             }
             if (!seeds.isEmpty()) {
                 flowDao.insertBatch(seeds);
+            }
+            for (GoldFlow f : amountUpdates) {
+                flowDao.update(f);
             }
         }
 
@@ -400,7 +586,18 @@ public class GoldPanelService {
         if (latestPrice == null) {
             return;
         }
-        if (last == null || last.getTradeDate().isBefore(latestPrice.getTradeDate())) {
+        boolean stale = last == null || last.getTradeDate().isBefore(latestPrice.getTradeDate());
+        if (!stale) {
+            // 每日投入参数变化后，自动投入流水金额不一致时重算
+            GoldSetting setting = getSetting(userId);
+            List<GoldFlow> flows = flowDao.selectListByQuery(QueryWrapper.create()
+                    .where(new QueryColumn("user_id").eq(userId)));
+            BigDecimal dailyAmount = setting.getDailyAmount();
+            stale = Boolean.TRUE.equals(setting.getAutoDeposit()) && flows.stream()
+                    .anyMatch(f -> isAutoFlow(f) && (f.getAmount() == null || dailyAmount == null
+                            || f.getAmount().compareTo(dailyAmount) != 0));
+        }
+        if (stale) {
             replay(userId);
         }
     }
@@ -437,6 +634,10 @@ public class GoldPanelService {
                 .filter(f -> startDate == null || !f.getFlowDate().isBefore(startDate))
                 .map(GoldFlow::getAmount)
                 .reduce(ZERO, BigDecimal::add);
+        int investDays = (int) flows.stream()
+                .filter(f -> startDate == null || !f.getFlowDate().isBefore(startDate))
+                .filter(f -> f.getAmount() != null && f.getAmount().signum() > 0)
+                .count();
         BigDecimal totalInvested = setting.getInitialCapital().add(flowTotal)
                 .setScale(2, RoundingMode.HALF_UP);
 
@@ -456,9 +657,39 @@ public class GoldPanelService {
         }
         BigDecimal marketValue = grams.multiply(livePrice).setScale(2, RoundingMode.HALF_UP);
         BigDecimal equity = cash.add(marketValue).setScale(2, RoundingMode.HALF_UP);
-        BigDecimal actualProfit = equity.subtract(totalInvested).setScale(2, RoundingMode.HALF_UP);
-        BigDecimal actualReturn = totalInvested.signum() > 0
-                ? actualProfit.divide(totalInvested, RATE_SCALE, RoundingMode.HALF_UP)
+        BigDecimal expectedProfit = equity.subtract(totalInvested).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal expectedReturn = totalInvested.signum() > 0
+                ? expectedProfit.divide(totalInvested, RATE_SCALE, RoundingMode.HALF_UP)
+                : ZERO;
+
+        // 实际交易：手动买入与卖出流水，卖出回收净额冲减持仓成本
+        List<GoldTrade> manualTrades = listManualTrades(userId);
+        BigDecimal actualBought = ZERO;
+        BigDecimal actualBuyFee = ZERO;
+        BigDecimal actualSold = ZERO;
+        BigDecimal actualSellFee = ZERO;
+        BigDecimal actualGrams = ZERO;
+        for (GoldTrade t : manualTrades) {
+            if ("SELL".equals(t.getTradeType())) {
+                actualSold = actualSold.add(t.getAmount() == null ? ZERO : t.getAmount());
+                actualSellFee = actualSellFee.add(t.getFee() == null ? ZERO : t.getFee());
+                actualGrams = actualGrams.subtract(t.getGrams() == null ? ZERO : t.getGrams());
+            } else {
+                actualBought = actualBought.add(t.getAmount() == null ? ZERO : t.getAmount());
+                actualBuyFee = actualBuyFee.add(t.getFee() == null ? ZERO : t.getFee());
+                actualGrams = actualGrams.add(t.getGrams() == null ? ZERO : t.getGrams());
+            }
+        }
+        actualGrams = actualGrams.max(ZERO);
+        BigDecimal actualCost = actualBought.add(actualBuyFee);
+        BigDecimal actualInvested = actualCost.subtract(actualSold).add(actualSellFee);
+        BigDecimal actualValue = actualGrams.multiply(livePrice).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal actualProfit = actualValue.subtract(actualInvested).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal actualReturn = actualCost.signum() > 0
+                ? actualProfit.divide(actualCost, RATE_SCALE, RoundingMode.HALF_UP)
+                : ZERO;
+        BigDecimal actualAvgCost = actualGrams.signum() > 0
+                ? actualInvested.max(ZERO).divide(actualGrams, 2, RoundingMode.HALF_UP)
                 : ZERO;
 
         int horizonDays = setting.getHorizonDays() == null ? 365 : setting.getHorizonDays();
@@ -466,34 +697,35 @@ public class GoldPanelService {
         BigDecimal projectedPrice = BigDecimal.valueOf(
                 livePrice.doubleValue() * Math.pow(1 + annual, horizonDays / 365.0))
                 .setScale(2, RoundingMode.HALF_UP);
-        BigDecimal projectedMarketValue = grams.multiply(projectedPrice).setScale(2, RoundingMode.HALF_UP);
-        BigDecimal expectedEquity = cash.add(projectedMarketValue).setScale(2, RoundingMode.HALF_UP);
-        BigDecimal expectedProfit = expectedEquity.subtract(totalInvested).setScale(2, RoundingMode.HALF_UP);
-        BigDecimal expectedReturn = totalInvested.signum() > 0
-                ? expectedProfit.divide(totalInvested, RATE_SCALE, RoundingMode.HALF_UP)
-                : ZERO;
 
         Map<String, Object> summary = new LinkedHashMap<>();
-        summary.put("totalInvested", totalInvested);
-        summary.put("cash", cash.setScale(2, RoundingMode.HALF_UP));
-        summary.put("marketValue", marketValue);
-        summary.put("equity", equity);
-        summary.put("grams", grams);
-        summary.put("avgCost", avgCost);
-        summary.put("actualProfit", actualProfit);
-        summary.put("actualReturn", actualReturn);
+        summary.put("expectedInvested", totalInvested);
+        summary.put("expectedValue", equity);
         summary.put("expectedProfit", expectedProfit);
         summary.put("expectedReturn", expectedReturn);
+        summary.put("expectedGrams", grams);
+        summary.put("expectedAvgCost", avgCost);
+        summary.put("expectedCash", cash.setScale(2, RoundingMode.HALF_UP));
+        summary.put("investDays", investDays);
         summary.put("projectedPrice", projectedPrice);
         summary.put("horizonDays", horizonDays);
         summary.put("expectedAnnualRate", setting.getExpectedAnnualRate());
         summary.put("buyMode", setting.getBuyMode());
+        summary.put("actualInvested", actualInvested.setScale(2, RoundingMode.HALF_UP));
+        summary.put("actualValue", actualValue);
+        summary.put("actualProfit", actualProfit);
+        summary.put("actualReturn", actualReturn);
+        summary.put("actualGrams", actualGrams.setScale(SCALE, RoundingMode.HALF_UP));
+        summary.put("actualAvgCost", actualAvgCost);
+        summary.put("actualBought", actualBought.setScale(2, RoundingMode.HALF_UP));
+        summary.put("actualSold", actualSold.setScale(2, RoundingMode.HALF_UP));
 
-        return assemble(userId, setting, latest, summary, flows);
+        return assemble(userId, setting, latest, summary, flows, manualTrades);
     }
 
     private Map<String, Object> assemble(Long userId, GoldSetting setting, Map<String, Object> latest,
-                                         Map<String, Object> summary, List<GoldFlow> flows) {
+                                         Map<String, Object> summary, List<GoldFlow> flows,
+                                         List<GoldTrade> manualTrades) {
         GoldPrice latestPrice = priceService.latestDaily();
         LocalDate today = latestPrice == null ? LocalDate.now() : latestPrice.getTradeDate();
         BigDecimal price = latestPrice == null
@@ -502,6 +734,7 @@ public class GoldPanelService {
 
         List<GoldTrade> todayTrades = tradeDao.selectListByQuery(QueryWrapper.create()
                 .where(new QueryColumn("user_id").eq(userId))
+                .where(new QueryColumn("source").eq("AUTO"))
                 .where(new QueryColumn("trade_date").eq(today)));
 
         Map<String, Object> todayMap = new LinkedHashMap<>();
@@ -519,14 +752,14 @@ public class GoldPanelService {
         if (all.size() > trendLimit) {
             all = all.subList(all.size() - trendLimit, all.size());
         }
-        List<GoldTrade> trades = tradeDao.selectListByQuery(QueryWrapper.create()
-                .where(new QueryColumn("user_id").eq(userId))
-                .orderBy(new QueryColumn("trade_date").asc()));
         List<String> dates = all.stream().map(p -> p.getTradeDate().toString()).collect(Collectors.toList());
         List<BigDecimal> closes = all.stream().map(GoldPrice::getClosePrice).collect(Collectors.toList());
         List<Map<String, Object>> buys = new ArrayList<>();
-        for (GoldTrade t : trades) {
+        for (GoldTrade t : manualTrades) {
             Map<String, Object> b = new LinkedHashMap<>();
+            if ("SELL".equals(t.getTradeType())) {
+                continue;
+            }
             b.put("date", t.getTradeDate().toString());
             b.put("price", t.getPrice());
             b.put("grams", t.getGrams());
@@ -534,9 +767,24 @@ public class GoldPanelService {
             buys.add(b);
         }
         Map<String, Object> trend = new LinkedHashMap<>();
+        List<GoldDaily> allDailies = dailyDao.selectListByQuery(QueryWrapper.create()
+                .where(new QueryColumn("user_id").eq(userId))
+                .orderBy(new QueryColumn("trade_date"), true));
+        Map<LocalDate, BigDecimal> profitChangeMap = new HashMap<>();
+        BigDecimal prevCumulative = null;
+        for (GoldDaily daily : allDailies) {
+            BigDecimal cumulative = daily.getProfit() == null ? ZERO : daily.getProfit();
+            BigDecimal change = prevCumulative == null ? cumulative : cumulative.subtract(prevCumulative);
+            profitChangeMap.put(daily.getTradeDate(), change.setScale(2, RoundingMode.HALF_UP));
+            prevCumulative = cumulative;
+        }
+        List<BigDecimal> profits = all.stream()
+                .map(p -> profitChangeMap.getOrDefault(p.getTradeDate(), ZERO))
+                .collect(Collectors.toList());
         trend.put("dates", dates);
         trend.put("closes", closes);
         trend.put("buys", buys);
+        trend.put("profits", profits);
 
         List<Map<String, Object>> flowList = flows.stream()
                 .sorted(Comparator.comparing(GoldFlow::getFlowDate).reversed())
@@ -550,7 +798,7 @@ public class GoldPanelService {
                     return m;
                 }).collect(Collectors.toList());
 
-        List<Map<String, Object>> tradeList = listTrades(userId, 200).stream().map(t -> {
+        List<Map<String, Object>> tradeList = manualTrades.stream().map(t -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", t.getId());
             m.put("tradeDate", t.getTradeDate().toString());
@@ -560,6 +808,8 @@ public class GoldPanelService {
             m.put("amount", t.getAmount());
             m.put("units", t.getUnits());
             m.put("fee", t.getFee());
+            m.put("note", t.getNote());
+            m.put("tradeType", t.getTradeType());
             return m;
         }).collect(Collectors.toList());
 
@@ -639,6 +889,11 @@ public class GoldPanelService {
         m.put("days", 0);
         m.put("message", message);
         return m;
+    }
+
+    /** 是否为每日自动投入生成的流水（金额随每日投入参数联动） */
+    private boolean isAutoFlow(GoldFlow flow) {
+        return flow.getMemo() != null && flow.getMemo().startsWith("每日自动投入");
     }
 
     private BigDecimal positive(Object value, BigDecimal fallback) {

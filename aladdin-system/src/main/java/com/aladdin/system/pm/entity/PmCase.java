@@ -33,7 +33,11 @@ public class PmCase extends BaseEntity {
     private Long executedBy;
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime executedTime;
+    /** 关联需求ID */
+    private Long storyId;
 
+    @Column(ignore = true)
+    private String storyTitle;
     @Column(ignore = true)
     private String productName;
     @Column(ignore = true)

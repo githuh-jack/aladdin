@@ -33,7 +33,7 @@ import java.util.Map;
  * @date 2026/11/23
  */
 @RestController
-@RequestMapping("/gold")
+@RequestMapping({"/gold", "/biz/gold"})
 public class GoldController {
 
     @Autowired
@@ -107,9 +107,32 @@ public class GoldController {
         return R.ok();
     }
 
+    /** 实际买入流水（手动新增/编辑的记录） */
     @GetMapping("/trades")
-    public R<List<GoldTrade>> trades(@RequestParam(defaultValue = "200") int limit) {
-        return R.ok(panelService.listTrades(uid(), limit));
+    public R<List<GoldTrade>> trades() {
+        return R.ok(panelService.listManualTrades(uid()));
+    }
+
+    @PostMapping("/trades")
+    public R<GoldTrade> addTrade(@RequestBody Map<String, Object> body) {
+        return R.ok(panelService.saveManualTrade(uid(), null, body));
+    }
+
+    @PutMapping("/trades/{id}")
+    public R<GoldTrade> updateTrade(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        return R.ok(panelService.saveManualTrade(uid(), id, body));
+    }
+
+    @DeleteMapping("/trades/{id}")
+    public R<Void> deleteTrade(@PathVariable Long id) {
+        panelService.deleteManualTrade(uid(), id);
+        return R.ok();
+    }
+
+    /** 卖出黄金 */
+    @PostMapping("/sell")
+    public R<GoldTrade> sell(@RequestBody Map<String, Object> body) {
+        return R.ok(panelService.sellGold(uid(), body));
     }
 
     @PostMapping("/replay")
