@@ -40,7 +40,7 @@ public class GsAuthHelper {
     }
 
     public boolean isSysUser() {
-        return EduOffsets.isSysUser(LoginService.getCurrentUserId());
+        return EduOffsets.isSysUser();
     }
 
     /** 当前登录的gs用户；平台用户返回null；未登录/跨域抛异常 */
@@ -49,10 +49,10 @@ public class GsAuthHelper {
         if (userId == null) {
             throw new BusinessException(GlobalErrorCode.UNAUTHORIZED);
         }
-        if (EduOffsets.isSysUser(userId)) {
+        if (EduOffsets.isSysUser()) {
             return null;
         }
-        if (!EduOffsets.isGsUser(userId)) {
+        if (!EduOffsets.isGsUser()) {
             throw new BusinessException(GlobalErrorCode.FORBIDDEN.getCode(), "当前登录不属于成绩系统");
         }
         GsUser user = gsUserDao.selectOneById(userId);

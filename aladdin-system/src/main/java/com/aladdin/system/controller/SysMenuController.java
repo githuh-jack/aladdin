@@ -60,7 +60,7 @@ public class SysMenuController {
             return R.fail(GlobalErrorCode.UNAUTHORIZED);
         }
         // gs/tr用户：按教学域角色返回对应菜单子集
-        if (EduMenuProvider.isEduUser(userId)) {
+        if (EduMenuProvider.isEduUser()) {
             return R.ok(eduMenuProvider.getRoutes(userId));
         }
         String userType = LoginService.getCurrentUserType();

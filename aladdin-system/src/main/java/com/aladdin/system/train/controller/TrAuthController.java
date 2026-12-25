@@ -60,6 +60,8 @@ public class TrAuthController {
         String role = user.getRole() == null ? "student" : user.getRole();
         Map<String, Object> claims = new HashMap<>();
         claims.put("permissions", List.of("tr:" + role));
+        // 身份域声明：后续所有鉴权只认 Token 中的 userType，不再用用户ID区间推断
+        claims.put("userType", EduOffsets.USER_TYPE_TR);
         String token = tokenService.createToken(user.getId(), user.getUsername(), claims);
         Map<String, Object> data = new HashMap<>();
         data.put("accessToken", token);
@@ -92,7 +94,7 @@ public class TrAuthController {
             return R.fail(GlobalErrorCode.UNAUTHORIZED);
         }
         Map<String, Object> data = new HashMap<>();
-        if (EduOffsets.isSysUser(userId)) {
+        if (EduOffsets.isSysUser()) {
             data.put("userId", userId);
             data.put("username", LoginService.getCurrentUsername());
             data.put("realName", "系统管理员");
@@ -100,7 +102,7 @@ public class TrAuthController {
             data.put("sysUser", true);
             return R.ok(data);
         }
-        if (!EduOffsets.isTrUser(userId)) {
+        if (!EduOffsets.isTrUser()) {
             return R.fail(GlobalErrorCode.FORBIDDEN);
         }
         TrUser user = trUserDao.selectOneById(userId);
@@ -133,7 +135,7 @@ public class TrAuthController {
         if (userId == null) {
             return R.fail(GlobalErrorCode.UNAUTHORIZED);
         }
-        if (EduOffsets.isSysUser(userId)) {
+        if (EduOffsets.isSysUser()) {
             return R.fail(GlobalErrorCode.FORBIDDEN.getCode(), "平台账号请到平台个人中心修改密码");
         }
         TrUser user = trUserDao.selectOneById(userId);

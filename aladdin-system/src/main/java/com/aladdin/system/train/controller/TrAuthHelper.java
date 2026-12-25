@@ -35,7 +35,7 @@ public class TrAuthHelper {
     }
 
     public boolean isSysUser() {
-        return EduOffsets.isSysUser(LoginService.getCurrentUserId());
+        return EduOffsets.isSysUser();
     }
 
     public TrUser currentUser() {
@@ -43,10 +43,10 @@ public class TrAuthHelper {
         if (userId == null) {
             throw new BusinessException(GlobalErrorCode.UNAUTHORIZED);
         }
-        if (EduOffsets.isSysUser(userId)) {
+        if (EduOffsets.isSysUser()) {
             return null;
         }
-        if (!EduOffsets.isTrUser(userId)) {
+        if (!EduOffsets.isTrUser()) {
             throw new BusinessException(GlobalErrorCode.FORBIDDEN.getCode(), "当前登录不属于培训系统");
         }
         TrUser user = trUserDao.selectOneById(userId);

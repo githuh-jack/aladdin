@@ -35,6 +35,8 @@ public class PayAuthHelper {
     public static final String EXPENSE_VIEW = "expense:view";
     public static final String EXPENSE_EDIT = "expense:edit";
     public static final String REPORT_VIEW = "report:view";
+    public static final String RECON_VIEW = "recon:view";
+    public static final String RECON_MANAGE = "recon:manage";
     public static final String CONFIG_MANAGE = "config:manage";
     public static final String PERMISSION_MANAGE = "permission:manage";
 
@@ -47,6 +49,8 @@ public class PayAuthHelper {
             new String[]{EXPENSE_VIEW, "查看支出"},
             new String[]{EXPENSE_EDIT, "录入支出"},
             new String[]{REPORT_VIEW, "查看财务报表"},
+            new String[]{RECON_VIEW, "查看退款对账"},
+            new String[]{RECON_MANAGE, "退款对账管理"},
             new String[]{CONFIG_MANAGE, "支付配置"},
             new String[]{PERMISSION_MANAGE, "收款权限管理"});
 
@@ -67,7 +71,7 @@ public class PayAuthHelper {
         }
         PayUser user = new PayUser();
         user.id = userId;
-        if (EduOffsets.isSysUser(userId)) {
+        if (EduOffsets.isSysUser()) {
             user.sysUser = true;
             user.admin = true;
             user.domain = "sys";
@@ -76,7 +80,7 @@ public class PayAuthHelper {
             user.name = sysUser == null || sysUser.getRealName() == null ? "系统管理员" : sysUser.getRealName();
             return user;
         }
-        if (EduOffsets.isTrUser(userId)) {
+        if (EduOffsets.isTrUser()) {
             TrUser trUser = trUserDao.selectOneById(userId);
             if (trUser == null) {
                 throw new BusinessException(GlobalErrorCode.UNAUTHORIZED);
@@ -119,6 +123,9 @@ public class PayAuthHelper {
         }
         if (EXPENSE_VIEW.equals(permission)) {
             return granted.contains(EXPENSE_EDIT);
+        }
+        if (RECON_VIEW.equals(permission)) {
+            return granted.contains(RECON_MANAGE);
         }
         return false;
     }

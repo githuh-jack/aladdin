@@ -78,12 +78,13 @@ public class PayOrderService {
     private final EduAuditService auditService;
     private final EduMessageService messageService;
     private final EduAuditLogDao auditLogDao;
+    private final PayRefundService refundService;
 
     public PayOrderService(PayOrderDao orderDao, PayOrderItemDao itemDao, PayPaymentDao paymentDao,
                            TrUserDao trUserDao, TrEnrollDao trEnrollDao, TrClassDao trClassDao,
                            TrCourseDao trCourseDao, TrPackageDao trPackageDao, TrLessonLogDao trLessonLogDao,
                            EduAuditService auditService, EduMessageService messageService,
-                           EduAuditLogDao auditLogDao) {
+                           EduAuditLogDao auditLogDao, PayRefundService refundService) {
         this.orderDao = orderDao;
         this.itemDao = itemDao;
         this.paymentDao = paymentDao;
@@ -96,6 +97,7 @@ public class PayOrderService {
         this.auditService = auditService;
         this.messageService = messageService;
         this.auditLogDao = auditLogDao;
+        this.refundService = refundService;
     }
 
     // ==================== 查询 ====================
@@ -511,6 +513,9 @@ public class PayOrderService {
         payment.setSys001(now);
         payment.setSys005(1);
         paymentDao.insert(payment);
+
+        // 同步登记退款单(台账)，携带渠道退款单号，供退款对账使用
+        refundService.register(order, payment, body, operator);
 
         refundLessons(order, amount, operator.id);
 

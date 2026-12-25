@@ -34,7 +34,7 @@ public class EduContextService {
         }
         Context ctx = new Context();
         ctx.userId = userId;
-        if (EduOffsets.isSysUser(userId)) {
+        if (EduOffsets.isSysUser()) {
             ctx.sysUser = true;
             ctx.admin = true;
             ctx.domain = (domainParam == null || domainParam.isEmpty()) ? "gs" : domainParam;
@@ -42,7 +42,7 @@ public class EduContextService {
             ctx.realName = "系统管理员";
             return ctx;
         }
-        if (EduOffsets.isGsUser(userId)) {
+        if (EduOffsets.isGsUser()) {
             GsUser user = gsUserDao.selectOneById(userId);
             if (user == null) {
                 throw new BusinessException(GlobalErrorCode.UNAUTHORIZED);
@@ -54,7 +54,7 @@ public class EduContextService {
             ctx.admin = "admin".equals(user.getRole());
             return ctx;
         }
-        if (EduOffsets.isTrUser(userId)) {
+        if (EduOffsets.isTrUser()) {
             TrUser user = trUserDao.selectOneById(userId);
             if (user == null) {
                 throw new BusinessException(GlobalErrorCode.UNAUTHORIZED);

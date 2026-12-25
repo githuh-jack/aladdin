@@ -60,6 +60,7 @@ public class PayInitRunner implements ApplicationRunner {
                 new String[]{"/app/pay/order", "app/pay/order/index", "订单管理", "lucide:receipt-text", "1"},
                 new String[]{"/app/pay/expense", "app/pay/expense/index", "支出管理", "lucide:hand-coins", "2"},
                 new String[]{"/app/pay/report", "app/pay/report/index", "财务总览", "lucide:chart-pie", "3"},
+                new String[]{"/app/pay/recon", "app/pay/recon/index", "退款对账", "lucide:scale", "6"},
                 new String[]{"/app/pay/config", "app/pay/config/index", "支付配置", "lucide:settings-2", "4"},
                 new String[]{"/app/pay/permission", "app/pay/permission/index", "收款权限", "lucide:shield-check", "5"});
         insertMenus(rootId, menus);
@@ -200,7 +201,72 @@ public class PayInitRunner implements ApplicationRunner {
                         "  `order_id` bigint DEFAULT NULL COMMENT '匹配的收费订单',\n" + audit +
                         "  PRIMARY KEY (`id`),\n  UNIQUE KEY `uk_pay_afdian_no` (`afdian_no`),\n" +
                         "  KEY `idx_pay_afdian_match` (`match_status`)\n" +
-                        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='爱发电订单归档'");
+                        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='爱发电订单归档'",
+                "CREATE TABLE IF NOT EXISTS `pay_refund` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n" +
+                        "  `refund_no` varchar(32) NOT NULL COMMENT 'RF+yyyyMMdd+6位流水',\n" +
+                        "  `payment_id` bigint DEFAULT NULL COMMENT '对应收退款流水 pay_payment.id',\n" +
+                        "  `order_id` bigint DEFAULT NULL,\n  `order_no` varchar(32) DEFAULT '',\n" +
+                        "  `user_id` bigint DEFAULT NULL,\n  `user_name` varchar(50) DEFAULT '',\n" +
+                        "  `amount` decimal(10,2) DEFAULT 0.00,\n  `pay_way` varchar(20) DEFAULT '',\n" +
+                        "  `channel_refund_no` varchar(64) DEFAULT '' COMMENT '渠道退款单号',\n" +
+                        "  `channel_trade_no` varchar(64) DEFAULT '' COMMENT '渠道原支付交易号',\n" +
+                        "  `channel_status` int DEFAULT 2 COMMENT '0待处理 1处理中 2已退款 3退款失败',\n" +
+                        "  `confirm_status` int DEFAULT 1 COMMENT '0待确认 1已确认 2已作废',\n" +
+                        "  `screenshot_file_id` bigint DEFAULT NULL,\n" +
+                        "  `operator_id` bigint DEFAULT NULL,\n  `operator_name` varchar(50) DEFAULT '',\n" +
+                        "  `refund_time` datetime DEFAULT NULL,\n  `remark` varchar(200) DEFAULT '',\n" +
+                        audit +
+                        "  PRIMARY KEY (`id`),\n  UNIQUE KEY `uk_pay_refund_no` (`refund_no`),\n" +
+                        "  KEY `idx_pay_refund_order` (`order_id`),\n  KEY `idx_pay_refund_payment` (`payment_id`),\n" +
+                        "  KEY `idx_pay_refund_time` (`refund_time`),\n  KEY `idx_pay_refund_channel` (`channel_refund_no`)\n" +
+                        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='退款单台账'",
+                "CREATE TABLE IF NOT EXISTS `pay_recon_batch` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n" +
+                        "  `batch_no` varchar(32) NOT NULL,\n" +
+                        "  `period_start` date DEFAULT NULL,\n  `period_end` date DEFAULT NULL,\n" +
+                        "  `pay_way` varchar(20) DEFAULT '' COMMENT '空=全部渠道',\n" +
+                        "  `status` int DEFAULT 0 COMMENT '0开放 1已锁定 2已确认',\n" +
+                        "  `internal_count` int DEFAULT 0,\n  `internal_amount` decimal(12,2) DEFAULT 0.00,\n" +
+                        "  `channel_count` int DEFAULT 0,\n  `channel_amount` decimal(12,2) DEFAULT 0.00,\n" +
+                        "  `matched_count` int DEFAULT 0,\n  `diff_count` int DEFAULT 0,\n" +
+                        "  `pending_diff_count` int DEFAULT 0,\n" +
+                        "  `create_by` bigint DEFAULT NULL,\n  `create_name` varchar(50) DEFAULT '',\n" +
+                        "  `lock_by` bigint DEFAULT NULL,\n  `lock_name` varchar(50) DEFAULT '',\n" +
+                        "  `lock_time` datetime DEFAULT NULL,\n" +
+                        "  `confirm_by` bigint DEFAULT NULL,\n  `confirm_name` varchar(50) DEFAULT '',\n" +
+                        "  `confirm_time` datetime DEFAULT NULL,\n  `remark` varchar(200) DEFAULT '',\n" +
+                        audit +
+                        "  PRIMARY KEY (`id`),\n  UNIQUE KEY `uk_pay_recon_batch_no` (`batch_no`),\n" +
+                        "  KEY `idx_pay_recon_batch_period` (`period_start`, `period_end`)\n" +
+                        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='退款对账批次'",
+                "CREATE TABLE IF NOT EXISTS `pay_recon_channel` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n" +
+                        "  `batch_id` bigint NOT NULL,\n" +
+                        "  `channel_refund_no` varchar(64) DEFAULT '' COMMENT '渠道退款单号',\n" +
+                        "  `order_no` varchar(32) DEFAULT '' COMMENT '渠道商户订单号',\n" +
+                        "  `amount` decimal(10,2) DEFAULT 0.00,\n  `pay_way` varchar(20) DEFAULT '',\n" +
+                        "  `status` int DEFAULT 2 COMMENT '渠道退款状态 2已退款',\n" +
+                        "  `refund_time` datetime DEFAULT NULL,\n  `remark` varchar(200) DEFAULT '',\n" +
+                        audit +
+                        "  PRIMARY KEY (`id`),\n  KEY `idx_pay_recon_channel_batch` (`batch_id`),\n" +
+                        "  KEY `idx_pay_recon_channel_no` (`channel_refund_no`)\n" +
+                        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='渠道退款明细(对账导入)'",
+                "CREATE TABLE IF NOT EXISTS `pay_recon_item` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n" +
+                        "  `batch_id` bigint NOT NULL,\n" +
+                        "  `diff_type` int DEFAULT 0 COMMENT '1内部有渠道无 2渠道有内部无 3金额不符',\n" +
+                        "  `refund_id` bigint DEFAULT NULL,\n  `payment_id` bigint DEFAULT NULL,\n" +
+                        "  `refund_no` varchar(32) DEFAULT '',\n  `channel_refund_no` varchar(64) DEFAULT '',\n" +
+                        "  `order_no` varchar(32) DEFAULT '',\n  `pay_way` varchar(20) DEFAULT '',\n" +
+                        "  `internal_amount` decimal(10,2) DEFAULT 0.00,\n" +
+                        "  `channel_amount` decimal(10,2) DEFAULT 0.00,\n" +
+                        "  `diff_amount` decimal(10,2) DEFAULT 0.00 COMMENT '内部金额-渠道金额',\n" +
+                        "  `channel_status` int DEFAULT NULL,\n" +
+                        "  `handle_status` int DEFAULT 0 COMMENT '0未处理 1已补记 2已忽略',\n" +
+                        "  `handle_by` bigint DEFAULT NULL,\n  `handle_name` varchar(50) DEFAULT '',\n" +
+                        "  `handle_time` datetime DEFAULT NULL,\n  `handle_remark` varchar(200) DEFAULT '',\n" +
+                        "  `remark` varchar(200) DEFAULT '',\n" +
+                        audit +
+                        "  PRIMARY KEY (`id`),\n  KEY `idx_pay_recon_item_batch` (`batch_id`, `handle_status`),\n" +
+                        "  KEY `idx_pay_recon_item_order` (`order_no`)\n" +
+                        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='退款对账差异明细'");
         return String.join(";\n", ddls);
     }
 }

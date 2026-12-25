@@ -71,12 +71,12 @@ public class EduMenuProvider {
         this.payPermissionDao = payPermissionDao;
     }
 
-    public static boolean isEduUser(Long userId) {
-        return EduOffsets.isGsUser(userId) || EduOffsets.isTrUser(userId);
+    public static boolean isEduUser() {
+        return EduOffsets.isGsUser() || EduOffsets.isTrUser();
     }
 
     public List<Map<String, Object>> getRoutes(Long loginId) {
-        if (EduOffsets.isGsUser(loginId)) {
+        if (EduOffsets.isGsUser()) {
             GsUser user = gsUserDao.selectOneById(loginId);
             if (user == null) {
                 return List.of();
@@ -84,7 +84,7 @@ public class EduMenuProvider {
             String role = user.getRole() == null ? "admin" : user.getRole();
             return buildRoutes(GS_MENU_ROOT_PATH, role, GS_ROLE_MENUS, "EduGs");
         }
-        if (EduOffsets.isTrUser(loginId)) {
+        if (EduOffsets.isTrUser()) {
             TrUser user = trUserDao.selectOneById(loginId);
             if (user == null) {
                 return List.of();
